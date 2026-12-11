@@ -1,5 +1,9 @@
 import { normalizeCategoryId } from "../../_lib/categories.js";
-import { ensureSchema, invalidateGalleryDerivedData } from "../../_lib/db.js";
+import {
+  deletePrivateGallerySnapshotStatement,
+  ensureSchema,
+  invalidatePublicGalleryCache,
+} from "../../_lib/db.js";
 import {
   apiError,
   cleanText,
@@ -14,20 +18,21 @@ const ACTIONS = Object.freeze({
   "pin-on": { column: "is_pinned", untilColumn: "pinned_until", value: 1 },
   "pin-off": { column: "is_pinned", untilColumn: "pinned_until", value: 0 },
 });
+const MAX_BULK_IMAGES = 1000;
 
 function normalizeIds(value) {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.map((id) => cleanText(id, 64)).filter((id) => /^[a-zA-Z0-9-]{12,64}$/.test(id)))].slice(0, 1000);
+  return [...new Set(value.map((id) => String(id ?? "").trim()))];
 }
 
 async function updateChunks(db, ids, buildStatement) {
-  let changed = 0;
+  const statements = [];
   for (let offset = 0; offset < ids.length; offset += 50) {
-    const chunk = ids.slice(offset, offset + 50);
-    const result = await buildStatement(chunk).run();
-    changed += Number(result.meta?.changes || 0);
+    statements.push(buildStatement(ids.slice(offset, offset + 50)));
   }
-  return changed;
+  const results = await db.batch([...statements, deletePrivateGallerySnapshotStatement(db)]);
+  return results.slice(0, statements.length)
+    .reduce((changed, result) => changed + Number(result.meta?.changes || 0), 0);
 }
 
 export async function onRequestPost(context) {
@@ -39,6 +44,8 @@ export async function onRequestPost(context) {
     const body = await context.request.json();
     const ids = normalizeIds(body.ids);
     if (!ids.length) return apiError("请至少选择一张图片");
+    if (ids.length > MAX_BULK_IMAGES) return apiError(`单次批量操作最多支持 ${MAX_BULK_IMAGES} 张图片`);
+    if (ids.some((id) => !/^[a-zA-Z0-9-]{12,64}$/.test(id))) return apiError("所选图片包含无效 ID");
 
     const now = new Date().toISOString();
     let changed = 0;
@@ -52,7 +59,7 @@ export async function onRequestPost(context) {
         ).bind(category, now, ...chunk);
       });
     } else {
-      const action = ACTIONS[body.action];
+      const action = Object.hasOwn(ACTIONS, body.action) ? ACTIONS[body.action] : null;
       if (!action) return apiError("批量操作无效");
       const until = action.value ? validOptionalDateTime(body.until) : null;
       if (until === undefined) return apiError("结束时间格式无效");
@@ -64,7 +71,7 @@ export async function onRequestPost(context) {
       });
     }
 
-    if (changed > 0) await invalidateGalleryDerivedData(context);
+    if (changed > 0) await invalidatePublicGalleryCache(context);
     return json({ ok: true, changed });
   } catch (error) {
     console.error(error);

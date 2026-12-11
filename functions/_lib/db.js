@@ -408,10 +408,14 @@ export async function writePrivateGallerySnapshot(env) {
   return snapshot;
 }
 
-export async function invalidatePrivateGallerySnapshot(env) {
-  await env.DB.prepare(
+export function deletePrivateGallerySnapshotStatement(db) {
+  return db.prepare(
     "DELETE FROM gallery_snapshots WHERE name = 'gallery.json'",
-  ).run();
+  );
+}
+
+export async function invalidatePrivateGallerySnapshot(env) {
+  await deletePrivateGallerySnapshotStatement(env.DB).run();
 }
 
 export function publicGalleryCacheKey(request) {

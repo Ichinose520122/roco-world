@@ -21,6 +21,7 @@ const state = {
 };
 
 const UPLOAD_CONCURRENCY = 10;
+let uploadJobs = [];
 
 const elements = {
   summary: document.querySelector("#summary"),
@@ -366,35 +367,28 @@ function bindControls() {
   setupScheduleControls(elements.uploadForm);
   setupScheduleControls(elements.editForm);
   elements.uploadForm.elements.file.addEventListener("change", (event) => {
-  const files = [...event.target.files];
+    const files = [...event.target.files];
+    uploadJobs = files.map((file) => ({ file, id: crypto.randomUUID(), uploaded: false }));
+    if (!files.length) return;
 
-  if (!files.length) return;
+    const parsedTime = parseScreenshotTimeFromFilename(files[0].name);
 
-  const parsedTime = parseScreenshotTimeFromFilename(files[0].name);
+    if (!parsedTime) {
+      showToast(
+        `无法从“${files[0].name}”读取时间，将使用手动填写的截图时间`,
+        true,
+      );
+      return;
+    }
 
-  if (!parsedTime) {
-    showToast(
-      `无法从“${files[0].name}”读取时间，将使用手动填写的截图时间`,
-      true,
-    );
-    return;
-  }
+    elements.uploadForm.elements.time.value = parsedTime.replace(" ", "T");
 
-  /*
-   * datetime-local 需要：
-   * 2026-07-12T00:27:17
-   */
-  elements.uploadForm.elements.time.value =
-    parsedTime.replace(" ", "T");
-
-  if (files.length === 1) {
-    showToast(`已读取截图时间：${parsedTime}`);
-  } else {
-    showToast(
-      `已选择 ${files.length} 张图片，每张图片将分别读取文件名时间`,
-    );
-  }
-});
+    if (files.length === 1) {
+      showToast(`已读取截图时间：${parsedTime}`);
+    } else {
+      showToast(`已选择 ${files.length} 张图片，每张图片将分别读取文件名时间`);
+    }
+  });
   elements.uploadForm.addEventListener("submit", submitUpload);
   elements.editForm.addEventListener("submit", submitEdit);
   elements.deleteButton.addEventListener("click", deleteCurrent);
@@ -608,7 +602,10 @@ async function runBulkAction(action) {
     });
     state.selectedIds.clear();
     await loadGallery();
-    showToast(`批量操作完成，共更新 ${result.changed} 张图片`);
+    const skipped = ids.length - result.changed;
+    showToast(skipped > 0
+      ? `已更新 ${result.changed} 张图片，另有 ${skipped} 张未更新`
+      : `批量操作完成，共更新 ${result.changed} 张图片`, skipped > 0);
   } catch (error) {
     showToast(error.message, true);
     renderSelectionState();
@@ -1087,19 +1084,21 @@ async function submitUpload(event) {
 
   const submit = event.submitter;
   const fileInput = elements.uploadForm.elements.file;
-  const files = [...fileInput.files];
+  const jobs = uploadJobs.filter((job) => !job.uploaded);
 
-  if (!files.length) {
+  if (!jobs.length) {
     showToast("请选择至少一张图片", true);
     return;
   }
 
   submit.disabled = true;
+  fileInput.disabled = true;
 
   const originalText = submit.textContent;
   let uploaded = 0;
   let completed = 0;
   const failures = [];
+  let snapshotWarning = "";
   const fallbackTime = fromLocalInput(
     elements.uploadForm.elements.time.value,
   );
@@ -1126,8 +1125,9 @@ async function submitUpload(event) {
       String(elements.uploadForm.elements.featuredEnabled.checked),
     );
 
-    submit.textContent = `正在并发上传 0/${files.length}`;
-    const uploadOne = async (file) => {
+    submit.textContent = `正在并发上传 0/${jobs.length}`;
+    const uploadOne = async (job) => {
+      const { file } = job;
       const screenshotTime =
         parseScreenshotTimeFromFilename(file.name)
         || fallbackTime;
@@ -1138,7 +1138,7 @@ async function submitUpload(event) {
           message: "无法从文件名读取时间，且未填写备用截图时间",
         });
         completed += 1;
-        submit.textContent = `正在并发上传 ${completed}/${files.length}`;
+        submit.textContent = `正在并发上传 ${completed}/${jobs.length}`;
         return;
       }
 
@@ -1150,6 +1150,7 @@ async function submitUpload(event) {
 
       form.set("file", file, file.name);
       form.set("time", screenshotTime);
+      form.set("uploadId", job.id);
       form.set("refreshSnapshot", "false");
       form.set("minimalResponse", "true");
 
@@ -1159,6 +1160,7 @@ async function submitUpload(event) {
           body: form,
         });
 
+        job.uploaded = true;
         uploaded += 1;
       } catch (error) {
         failures.push({
@@ -1167,31 +1169,36 @@ async function submitUpload(event) {
         });
       } finally {
         completed += 1;
-        submit.textContent = `正在并发上传 ${completed}/${files.length}`;
+        submit.textContent = `正在并发上传 ${completed}/${jobs.length}`;
       }
     };
 
-    await runWithConcurrency(files, UPLOAD_CONCURRENCY, uploadOne);
+    await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, uploadOne);
 
     if (uploaded > 0) {
       submit.textContent = "正在刷新图库索引";
-      await request("/api/admin/snapshot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
+      try {
+        await request("/api/admin/snapshot", { method: "POST" });
+      } catch (error) {
+        console.error(error);
+        snapshotWarning = "。图库索引刷新失败，导出时会重新生成";
+      }
+    }
+
+    if (!failures.length) {
+      elements.uploadDialog.close();
+      elements.uploadForm.reset();
+      uploadJobs = [];
+      setupFormAfterReset(elements.uploadForm);
+      setDefaultUploadTime();
     }
 
     await loadGallery();
 
     if (!failures.length) {
-      elements.uploadDialog.close();
-      elements.uploadForm.reset();
-      setupFormAfterReset(elements.uploadForm);
-      setDefaultUploadTime();
-
       showToast(
-        `已上传 ${uploaded} 张图片，截图时间已从文件名读取`,
+        `已上传 ${uploaded} 张图片${snapshotWarning}`,
+        Boolean(snapshotWarning),
       );
 
       return;
@@ -1208,13 +1215,14 @@ async function submitUpload(event) {
         : "";
 
     showToast(
-      `成功 ${uploaded} 张，失败 ${failures.length} 张。${failureDetails}${remaining}`,
+      `成功 ${uploaded} 张，失败 ${failures.length} 张。${failureDetails}${remaining}${snapshotWarning}`,
       true,
     );
   } catch (error) {
     showToast(error.message, true);
   } finally {
     submit.disabled = false;
+    fileInput.disabled = false;
     submit.textContent = originalText;
   }
 }

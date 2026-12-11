@@ -11,8 +11,8 @@ export async function onRequestPost(context) {
 
   try {
     await ensureSchema(context.env.DB);
-    const snapshot = await writePrivateGallerySnapshot(context.env);
     await invalidatePublicGalleryCache(context);
+    const snapshot = await writePrivateGallerySnapshot(context.env);
     return json({
       ok: true,
       updatedAt: snapshot.updatedAt,
