@@ -1,10 +1,22 @@
 import { findCategoryInList, listCategories } from "../../_lib/categories.js";
 import { adminItem, ensureSchema, getSettings, listRows } from "../../_lib/db.js";
 import { apiError, json } from "../../_lib/http.js";
+import { galleryPage } from "../../_lib/gallery-page.js";
 
 export async function onRequestGet(context) {
   try {
     await ensureSchema(context.env.DB);
+    const params = new URL(context.request.url).searchParams;
+    if (params.has("page")) {
+      const data = await galleryPage(context.env.DB, params, { admin: true });
+      const unread = await context.env.DB.prepare("SELECT COUNT(*) AS count FROM photo_comments WHERE is_read = 0").first();
+      const friends = await context.env.DB.prepare("SELECT COUNT(*) AS count FROM gallery_friends WHERE is_active = 1").first();
+      const hero = await context.env.DB.prepare("SELECT id, title FROM gallery_items WHERE id = ?1").bind(data.settings.hero_image_id || "").first();
+      return json({ ...data, ok: true, heroImage: hero,
+        settings: { heroImageId: data.settings.hero_image_id || "", heroMode: data.settings.hero_mode || "manual", recentLimit: data.recentLimit },
+        stats: { unreadCommentCount: unread.count, activeFriendCount: friends.count }, admin: context.data.admin?.email || "",
+      }, { headers: { "Cache-Control": "no-store" } });
+    }
     const [
       rows,
       categories,

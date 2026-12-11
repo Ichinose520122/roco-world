@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { request as httpRequest } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -61,6 +62,7 @@ test("HTTP server protects admin and preserves friend sessions", async () => {
       ADMIN_USERNAME: username,
       ADMIN_PASSWORD: password,
       FRIEND_ID_SECRET: "test-only-friend-id-secret-with-32-characters",
+      IMAGE_PROCESS_CONCURRENCY: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -77,6 +79,31 @@ test("HTTP server protects admin and preserves friend sessions", async () => {
     const denied = await fetch(`${origin}/admin`, { redirect: "manual" });
     assert.equal(denied.status, 401);
     assert.match(denied.headers.get("www-authenticate") || "", /^Basic /);
+
+    const blockedUpload = await new Promise((resolveStatus, reject) => {
+      const request = httpRequest(`${origin}/api/admin/upload`, {
+        method: "POST", headers: { "Content-Length": "25000000" },
+      }, (response) => { response.resume(); resolveStatus(response.statusCode); });
+      request.on("error", reject);
+      request.setTimeout(2000, () => request.destroy(new Error("Authentication waited for body")));
+      request.flushHeaders();
+    });
+    assert.equal(blockedUpload, 401);
+    const heldUpload = httpRequest(`${origin}/api/admin/upload`, {
+      method: "POST", headers: { Authorization: authorization, "Content-Length": "1000" },
+    });
+    heldUpload.on("error", () => {});
+    await new Promise((ready) => { heldUpload.once("socket", (socket) => socket.once("connect", ready)); heldUpload.flushHeaders(); });
+    await new Promise((ready) => setTimeout(ready, 50));
+    try {
+      const overloaded = await fetch(`${origin}/api/admin/upload`, { method: "POST", headers: { Authorization: authorization } });
+      assert.equal(overloaded.status, 503);
+      assert.equal(overloaded.headers.get("retry-after"), "2");
+    } finally { heldUpload.destroy(); }
+    const oversizedComment = await fetch(`${origin}/api/friend/session`, { method: "POST", body: "x".repeat(65537) });
+    assert.equal(oversizedComment.status, 413);
+    const script = await fetch(`${origin}/app.js`);
+    assert.equal(script.headers.get("cache-control"), "no-cache");
 
     const redirect = await fetch(`${origin}/admin`, {
       headers: { Authorization: authorization },

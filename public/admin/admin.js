@@ -1,6 +1,10 @@
 "use strict";
 
 const state = {
+  page: 1,
+  pagination: null,
+  totals: {},
+  heroImage: null,
   categories: [],
   images: [],
   query: "",
@@ -15,15 +19,20 @@ const state = {
   friends: [],
   friendAuthConfigured: true,
   comments: [],
+  commentCursor: null,
   commentTotal: 0,
   unreadCommentCount: 0,
   activeFriendCount: 0,
 };
 
-const UPLOAD_CONCURRENCY = 10;
+const UPLOAD_CONCURRENCY = 1;
+let galleryRequest = 0;
 let uploadJobs = [];
 
 const elements = {
+  previousPage: document.querySelector("#previous-page"),
+  nextPage: document.querySelector("#next-page"),
+  pageStatus: document.querySelector("#page-status"),
   summary: document.querySelector("#summary"),
   adminEmail: document.querySelector("#admin-email"),
   list: document.querySelector("#image-list"),
@@ -67,6 +76,9 @@ const elements = {
   friendManagerMessage: document.querySelector("#friend-manager-message"),
   commentsDialog: document.querySelector("#comments-dialog"),
   commentManagerList: document.querySelector("#comment-manager-list"),
+  commentManagerMore: document.querySelector("#comment-manager-more"),
+  commentReadFilter: document.querySelector("#comment-read-filter"),
+  commentImageFilter: document.querySelector("#comment-image-filter"),
   commentManagerSummary: document.querySelector("#comment-manager-summary"),
   markAllCommentsRead: document.querySelector("#mark-all-comments-read"),
   toast: document.querySelector("#toast"),
@@ -89,14 +101,27 @@ async function request(url, options = {}) {
     headers: { Accept: "application/json", ...(options.headers || {}) },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `请求失败：${response.status}`);
+  if (!response.ok) {
+    const error = new Error(data.error || `请求失败：${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 async function loadGallery() {
+  const requestId = ++galleryRequest;
   elements.list.setAttribute("aria-busy", "true");
   try {
-    const data = await request("/api/admin/gallery");
+    const params = new URLSearchParams({
+      page: state.page, limit: 50, q: state.query, category: state.category, state: state.filterState,
+    });
+    const data = await request(`/api/admin/gallery?${params}`);
+    if (requestId !== galleryRequest) return;
+    state.pagination = data.pagination;
+    state.page = data.pagination.page;
+    state.totals = data.totals;
+    state.heroImage = data.heroImage;
     state.categories = data.categories || [];
     state.images = data.images || [];
     state.heroImageId = data.settings?.heroImageId || "";
@@ -116,10 +141,11 @@ async function loadGallery() {
     render();
     if (elements.categoryDialog.open) startCategoryDraft();
   } catch (error) {
+    if (requestId !== galleryRequest) return;
     showToast(error.message, true);
     elements.summary.textContent = "后台数据读取失败";
   } finally {
-    elements.list.setAttribute("aria-busy", "false");
+    if (requestId === galleryRequest) elements.list.setAttribute("aria-busy", "false");
   }
 }
 
@@ -151,24 +177,7 @@ function populateCategories() {
 }
 
 function filteredImages() {
-  const query = state.query.trim().toLocaleLowerCase("zh-CN");
-  return state.images.filter((image) => {
-    if (state.category && !imageMatchesCategory(image, state.category)) return false;
-    if (state.filterState === "pinned" && !image.pinned) return false;
-    if (state.filterState === "featured" && !image.featured) return false;
-    if (!query) return true;
-    return [image.title, image.comment, image.time, image.categoryName, ...(image.tags || [])]
-      .join(" ")
-      .toLocaleLowerCase("zh-CN")
-      .includes(query);
-  });
-}
-
-function imageMatchesCategory(image, categoryId) {
-  const category = state.categories.find((item) => item.id === categoryId);
-  if (!category) return false;
-  if (image.categoryId) return image.categoryId === category.id;
-  return [category.id, category.name, ...(category.aliases || [])].includes(image.category);
+  return state.images;
 }
 
 function render() {
@@ -177,9 +186,10 @@ function render() {
   images.forEach((image) => elements.list.append(createRow(image)));
   elements.empty.hidden = images.length !== 0;
   elements.list.hidden = images.length === 0;
-  const pinned = state.images.filter((image) => image.pinned).length;
-  const featured = state.images.filter((image) => image.featured).length;
-  elements.summary.textContent = `${state.images.length} 张图片 · ${pinned} 张置顶 · ${featured} 张精选`;
+  elements.summary.textContent = `${state.totals.total || 0} 张图片 · ${state.totals.pinned || 0} 张置顶 · ${state.totals.featured || 0} 张精选`;
+  elements.pageStatus.textContent = `第 ${state.page} / ${state.pagination?.pageCount || 1} 页 · ${state.pagination?.total || 0} 张`;
+  elements.previousPage.disabled = state.page <= 1;
+  elements.nextPage.disabled = !state.pagination?.hasMore;
   renderSelectionState(images);
 }
 
@@ -311,17 +321,27 @@ function renderAdminSignals() {
 }
 
 function bindControls() {
+  elements.commentManagerMore.addEventListener("click", () => loadCommentsManager(true));
+  elements.commentReadFilter.addEventListener("change", () => loadCommentsManager());
+  elements.commentImageFilter.addEventListener("change", () => loadCommentsManager());
+  elements.previousPage.addEventListener("click", () => { state.page -= 1; void loadGallery(); });
+  elements.nextPage.addEventListener("click", () => { state.page += 1; void loadGallery(); });
+  let filterTimer;
   elements.query.addEventListener("input", (event) => {
     state.query = event.target.value;
-    render();
+    state.page = 1;
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(loadGallery, 180);
   });
   elements.category.addEventListener("change", (event) => {
     state.category = event.target.value;
-    render();
+    state.page = 1;
+    void loadGallery();
   });
   elements.filterState.addEventListener("change", (event) => {
     state.filterState = event.target.value;
-    render();
+    state.page = 1;
+    void loadGallery();
   });
   elements.selectVisible.addEventListener("change", () => {
     const visibleIds = filteredImages().map((image) => image.id);
@@ -659,9 +679,9 @@ function openSiteSettings() {
   const form = elements.siteSettingsForm.elements;
   form.heroMode.value = state.heroMode;
   form.recentLimit.value = String(state.recentLimit);
-  const hero = state.images.find((image) => image.id === state.heroImageId);
+  const hero = state.images.find((image) => image.id === state.heroImageId) || state.heroImage;
   elements.manualHeroNote.textContent = hero
-    ? `当前固定照片：${hero.title || hero.categoryName} · ${formatDisplayTime(hero.time)}`
+    ? `当前固定照片：${hero.title || hero.categoryName || "未命名照片"}${hero.time ? ` · ${formatDisplayTime(hero.time)}` : ""}`
     : "尚未指定固定标题照片，可以在图片列表中点击“设为固定标题图”。";
   elements.siteSettingsDialog.showModal();
 }
@@ -898,24 +918,35 @@ async function deleteFriend(friend, button) {
   }
 }
 
-async function loadCommentsManager() {
+let commentRequest = 0;
+async function loadCommentsManager(append = false) {
+  const requestId = ++commentRequest;
+  elements.commentManagerMore.disabled = true;
   elements.commentManagerList.setAttribute("aria-busy", "true");
-  elements.commentManagerList.replaceChildren(makeManagerMessage("正在读取好友留言…"));
+  if (!append) elements.commentManagerList.replaceChildren(makeManagerMessage("正在读取好友留言…"));
   try {
-    const data = await request("/api/admin/comments", { cache: "no-store" });
-    state.comments = data.comments || [];
+    const params = new URLSearchParams({ read: elements.commentReadFilter.value, imageId: elements.commentImageFilter.value.trim() });
+    if (append && state.commentCursor) params.set("cursor", state.commentCursor);
+    const data = await request(`/api/admin/comments?${params}`, { cache: "no-store" });
+    if (requestId !== commentRequest) return;
+    state.comments = append ? [...new Map([...state.comments, ...data.comments].map(comment => [comment.id, comment])).values()] : data.comments;
+    state.commentCursor = data.nextCursor;
     state.commentTotal = Number(data.total || 0);
     state.unreadCommentCount = Number(data.unreadCount || 0);
     renderAdminSignals();
     renderCommentManager();
   } catch (error) {
-    elements.commentManagerList.replaceChildren(makeManagerMessage(error.message, true));
+    if (requestId === commentRequest) showToast(error.message, true);
   } finally {
-    elements.commentManagerList.setAttribute("aria-busy", "false");
+    if (requestId === commentRequest) {
+      elements.commentManagerList.setAttribute("aria-busy", "false");
+      elements.commentManagerMore.disabled = false;
+    }
   }
 }
 
 function renderCommentManager() {
+  elements.commentManagerMore.hidden = !state.commentCursor;
   elements.commentManagerList.replaceChildren();
   elements.commentManagerSummary.textContent = `${state.commentTotal} 条留言 · ${state.unreadCommentCount} 条未读`;
   elements.markAllCommentsRead.disabled = state.unreadCommentCount === 0;
@@ -981,10 +1012,7 @@ async function markCommentRead(comment, button) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ read: true }),
     });
-    comment.read = true;
-    state.unreadCommentCount = Math.max(0, state.unreadCommentCount - 1);
-    renderAdminSignals();
-    renderCommentManager();
+    await loadCommentsManager();
   } catch (error) {
     showToast(error.message, true);
     button.disabled = false;
@@ -999,10 +1027,7 @@ async function markAllCommentsRead() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "mark-all-read" }),
     });
-    state.comments.forEach((comment) => { comment.read = true; });
-    state.unreadCommentCount = 0;
-    renderAdminSignals();
-    renderCommentManager();
+    await loadCommentsManager();
     showToast("全部留言已标为已读");
   } catch (error) {
     showToast(error.message, true);
@@ -1155,10 +1180,15 @@ async function submitUpload(event) {
       form.set("minimalResponse", "true");
 
       try {
-        await request("/api/admin/upload", {
-          method: "POST",
-          body: form,
-        });
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            await request("/api/admin/upload", { method: "POST", body: form });
+            break;
+          } catch (error) {
+            if (error.status !== 503 || attempt >= 4) throw error;
+            await new Promise(resolve => setTimeout(resolve, 2000));
+          }
+        }
 
         job.uploaded = true;
         uploaded += 1;

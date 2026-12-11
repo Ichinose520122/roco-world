@@ -1,5 +1,6 @@
 import { ensureSchema } from "../../_lib/db.js";
 import { apiError, json, requireSameOrigin } from "../../_lib/http.js";
+import { readCommentCursor, commentPage } from "../../_lib/pagination.js";
 
 function adminComment(row) {
   return {
@@ -40,6 +41,19 @@ export async function onRequestGet(context) {
       }, { headers: { "Cache-Control": "no-store" } });
     }
     const counts = await commentCounts(context.env.DB);
+    const params = new URL(context.request.url).searchParams;
+    let cursor;
+    try { cursor = readCommentCursor(params); } catch (error) { return apiError(error.message); }
+    const values = [];
+    const filters = [];
+    if (params.get("imageId")) { values.push(params.get("imageId")); filters.push(`c.image_id = ?${values.length}`); }
+    if (["0", "1"].includes(params.get("read"))) { values.push(Number(params.get("read"))); filters.push(`c.is_read = ?${values.length}`); }
+    if (cursor) {
+      const index = values.length;
+      values.push(cursor.read, cursor.time, cursor.id);
+      filters.push(`(c.is_read > ?${index + 1} OR (c.is_read = ?${index + 1} AND (c.created_at < ?${index + 2}
+        OR (c.created_at = ?${index + 2} AND c.id < ?${index + 3}))))`);
+    }
     const rows = await context.env.DB.prepare(
       `SELECT
          c.*,
@@ -51,13 +65,16 @@ export async function onRequestGet(context) {
        LEFT JOIN gallery_friends f ON f.id = c.friend_id
        JOIN gallery_items i ON i.id = c.image_id
        LEFT JOIN gallery_categories g ON g.id = i.category
+       ${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}
        ORDER BY c.is_read ASC, c.created_at DESC, c.id DESC
-       LIMIT 300`,
-    ).all();
+       LIMIT 301`,
+    ).bind(...values).all();
+    const page = commentPage(rows.results || [], 300);
     return json({
       ok: true,
       ...counts,
-      comments: (rows.results || []).map(adminComment),
+      comments: page.items.map(adminComment),
+      nextCursor: page.nextCursor,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error(error);

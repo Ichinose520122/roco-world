@@ -1,6 +1,8 @@
 name: Build Docker image
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches:
       - main
@@ -10,10 +12,26 @@ on:
 
 permissions:
   contents: read
-  packages: write
+  packages: read
 
 jobs:
+  test-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+
   test-and-build:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
 
     steps:

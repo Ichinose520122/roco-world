@@ -280,7 +280,8 @@ export async function listRows(db, includeObjectKey = false) {
   return result.results || [];
 }
 
-export async function listPublicCommentSummaries(db, perImage = 2) {
+export async function listPublicCommentSummaries(db, perImage = 2, imageIds) {
+  if (imageIds && !imageIds.length) return new Map();
   const limit = Math.max(1, Math.min(3, Number(perImage) || 2));
   const result = await db.prepare(
     `SELECT image_id, id, author_name, content, created_at, author_verified, total_count
@@ -298,10 +299,11 @@ export async function listPublicCommentSummaries(db, perImage = 2) {
          ) AS row_number
        FROM photo_comments c
        LEFT JOIN gallery_friends f ON f.id = c.friend_id
+       ${imageIds ? `WHERE c.image_id IN (${imageIds.map((_, index) => `?${index + 2}`).join(",")})` : ""}
      )
      WHERE row_number <= ?1
      ORDER BY image_id ASC, created_at DESC, id DESC`,
-  ).bind(limit).all();
+  ).bind(limit, ...(imageIds || [])).all();
 
   const summaries = new Map();
   (result.results || []).forEach((row) => {

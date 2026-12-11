@@ -1,6 +1,7 @@
 import { ensureSchema } from "../../_lib/db.js";
 import { getFriendSession } from "../../_lib/friends.js";
 import { apiError, cleanText, json, requireSameOrigin } from "../../_lib/http.js";
+import { readCommentCursor, commentPage } from "../../_lib/pagination.js";
 
 function publicComment(row) {
   return {
@@ -21,21 +22,27 @@ export async function onRequestGet(context) {
     await ensureSchema(context.env.DB);
     const imageId = String(context.params.imageId || "");
     if (!await findImage(context.env.DB, imageId)) return apiError("照片不存在", 404);
+    let cursor;
+    try { cursor = readCommentCursor(new URL(context.request.url).searchParams); }
+    catch (error) { return apiError(error.message); }
+    const total = await context.env.DB.prepare("SELECT COUNT(*) AS total FROM photo_comments WHERE image_id = ?1").bind(imageId).first();
     const rows = await context.env.DB.prepare(
       `SELECT c.id, c.author_name, c.content, c.created_at,
-        COALESCE(f.is_verified, 0) AS author_verified,
-        COUNT(*) OVER () AS total_count
+        COALESCE(f.is_verified, 0) AS author_verified
        FROM photo_comments c
        LEFT JOIN gallery_friends f ON f.id = c.friend_id
        WHERE c.image_id = ?1
+       ${cursor ? "AND (c.created_at < ?2 OR (c.created_at = ?2 AND c.id < ?3))" : ""}
        ORDER BY c.created_at DESC, c.id DESC
-       LIMIT 100`,
-    ).bind(imageId).all();
+       LIMIT 101`,
+    ).bind(imageId, ...(cursor ? [cursor.time, cursor.id] : [])).all();
+    const page = commentPage(rows.results || [], 100);
     return json({
       ok: true,
       imageId,
-      total: Number(rows.results?.[0]?.total_count || 0),
-      comments: (rows.results || []).map(publicComment),
+      total: Number(total.total),
+      comments: page.items.map(publicComment),
+      nextCursor: page.nextCursor,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error(error);

@@ -10,9 +10,15 @@ import {
 } from "../_lib/db.js";
 import { findCategoryInList, listCategories } from "../_lib/categories.js";
 import { apiError, json } from "../_lib/http.js";
+import { galleryPage } from "../_lib/gallery-page.js";
 
 export async function onRequestGet(context) {
   try {
+    const params = new URL(context.request.url).searchParams;
+    if (params.has("page")) {
+      await ensureSchema(context.env.DB);
+      return json(await galleryPage(context.env.DB, params), { headers: { "Cache-Control": "no-store" } });
+    }
     const cached = await readPublicGalleryCache(context.request);
     if (cached) return cached;
 
@@ -42,7 +48,8 @@ export async function onRequestGet(context) {
       commentSummaries,
       recentLimit,
     });
-    const heroRow = heroImageId ? rows.find((row) => row.id === heroImageId) : null;
+    const heroRow = heroImageId ? rows.find((row) => row.id === heroImageId
+      && findCategoryInList(visibleCategories, row.category)) : null;
     if (heroRow) {
       const category = findCategoryInList(allCategories, heroRow.category);
       gallery.heroImage = {

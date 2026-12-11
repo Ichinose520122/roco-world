@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#fff7f1" />
     <title>一ノ瀬林檎的小洛克冒险之旅</title>
     <link rel="stylesheet" href="./style.css?v=20261019-friend-verification" />
-    <script src="./app.js?v=20261019-friend-verification" defer></script>
+    <script src="./app.js?v=20261212-pagination" defer></script>
   </head>
   <body>
     <header class="app-header">
@@ -138,6 +138,7 @@
               <div class="comments-list" id="comments-list">
                 <p class="comments-empty">还没有留言，来写下第一张小纸条吧。</p>
               </div>
+              <button id="comments-more" type="button" hidden>加载更早留言</button>
               <form class="comment-form" id="comment-form" hidden>
                 <label for="comment-content">写下对这张照片的留言</label>
                 <textarea id="comment-content" name="content" maxlength="500" rows="3" required placeholder="说说你喜欢这个瞬间的哪里…"></textarea>
