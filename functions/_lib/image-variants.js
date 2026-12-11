@@ -16,7 +16,7 @@ export const IMAGE_VARIANTS = Object.freeze({
 
 const DEFAULT_MAX_PIXELS = 40_000_000;
 const detectedCpus = Math.max(1, availableParallelism());
-const detectedMemory = totalmem();
+const detectedMemory = Math.min(totalmem(), process.constrainedMemory?.() || totalmem());
 const smallServer = detectedCpus <= 2 || detectedMemory <= 3 * 1024 ** 3;
 const DEFAULT_JOB_CONCURRENCY = smallServer ? 1 : 2;
 const DEFAULT_SHARP_THREADS = Math.max(1, Math.min(smallServer ? 2 : 4, detectedCpus));
@@ -75,6 +75,9 @@ const waitingJobs = [];
 
 async function withImageJobSlot(task) {
   if (activeJobs >= maxConcurrentJobs) {
+    if (waitingJobs.length >= maxConcurrentJobs * 2) {
+      throw new Error("图片处理繁忙，请稍后重试");
+    }
     await new Promise((resolve) => waitingJobs.push(resolve));
   }
   activeJobs += 1;
@@ -117,7 +120,7 @@ function webpPipeline(input, settings) {
 }
 
 export async function createImageVariants(value) {
-  const input = Buffer.from(value);
+  const input = Buffer.isBuffer(value) ? value : Buffer.from(value);
   return withImageJobSlot(async () => {
     const metadata = await sharp(input, {
       failOn: "warning",

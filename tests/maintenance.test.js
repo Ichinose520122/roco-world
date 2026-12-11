@@ -86,6 +86,31 @@ INSERT INTO gallery_items (
       readFileSync(resolve(destination, "images", "gallery", "test-image-1234.webp"), "utf8"),
       "RIFF",
     );
+
+    writeFileSync(exportPath, "INVALID SQL;");
+    const invalidImport = runScript("scripts/import-d1.js", [exportPath, "--force"], env);
+    assert.notEqual(invalidImport.status, 0);
+    const preserved = new DatabaseSync(databasePath);
+    assert.equal(preserved.prepare("SELECT COUNT(*) AS count FROM gallery_items").get().count, 1);
+    preserved.close();
+
+    writeFileSync(exportPath, migrations);
+    const replacement = runScript("scripts/import-d1.js", [exportPath, "--force"], env);
+    assert.equal(replacement.status, 0, replacement.stderr);
+    const savedPath = readdirSync(root).find((name) => name.startsWith("gallery.sqlite.before-import-"));
+    const saved = new DatabaseSync(resolve(root, savedPath));
+    assert.equal(saved.prepare("SELECT COUNT(*) AS count FROM gallery_items").get().count, 1);
+    saved.close();
+    const replaced = new DatabaseSync(databasePath);
+    assert.equal(replaced.prepare("SELECT COUNT(*) AS count FROM gallery_items").get().count, 0);
+    replaced.exec(`INSERT INTO gallery_items (id, object_key, category, shot_at, created_at, updated_at)
+      VALUES ('missing', 'missing.png', 'lovely-ringo', '', '', '')`);
+    replaced.close();
+    const incomplete = runScript("scripts/backup.js", [], env);
+    assert.notEqual(incomplete.status, 0);
+    const pending = readdirSync(backupRoot).find((name) => name.endsWith(".incomplete"));
+    assert.ok(existsSync(resolve(backupRoot, pending, "missing-images.json")));
+    assert.equal(existsSync(resolve(backupRoot, pending, "backup.json")), false);
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

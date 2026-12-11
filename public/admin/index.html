@@ -6,7 +6,7 @@
     <meta name="robots" content="noindex, nofollow" />
     <title>图库管理 · 一ノ瀬林檎的小洛克冒险之旅</title>
     <link rel="stylesheet" href="./admin.css?v=20261019-friend-verification" />
-    <script src="./admin.js?v=20261019-student-id-save" defer></script>
+    <script src="./admin.js?v=20261212-pagination" defer></script>
   </head>
   <body>
     <header class="admin-header">
@@ -52,7 +52,7 @@
       <section class="bulk-bar" aria-label="批量编辑">
         <label class="select-visible">
           <input id="select-visible" type="checkbox" />
-          <span>选择当前结果</span>
+          <span>选择当前页</span>
         </label>
         <strong id="selected-count" aria-live="polite">已选 0 张</strong>
         <select id="bulk-category" aria-label="批量移动到分组">
@@ -72,6 +72,11 @@
       </section>
 
       <section class="image-list" id="image-list" aria-busy="true"></section>
+      <nav class="actions" aria-label="图库分页">
+        <button id="previous-page" type="button" disabled>上一页</button>
+        <span id="page-status" aria-live="polite"></span>
+        <button id="next-page" type="button" disabled>下一页</button>
+      </nav>
 
       <div class="empty" id="empty" hidden>
         <h2>没有找到图片</h2>
@@ -271,7 +276,14 @@
             <button class="close-button" type="button" data-close="comments-dialog" aria-label="关闭">×</button>
           </div>
         </header>
+        <div class="filters">
+          <select id="comment-read-filter" aria-label="留言状态">
+            <option value="">全部留言</option><option value="0">未读</option><option value="1">已读</option>
+          </select>
+          <input id="comment-image-filter" placeholder="按照片 ID 筛选" aria-label="照片 ID" />
+        </div>
         <div class="manager-list comment-manager-list" id="comment-manager-list"></div>
+        <button id="comment-manager-more" type="button" hidden>加载更多留言</button>
       </section>
     </dialog>
 

@@ -1,5 +1,5 @@
-import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { config } from "../server/config.js";
 
@@ -11,7 +11,8 @@ if (!existsSync(config.dbPath)) {
   throw new Error(`数据库不存在：${config.dbPath}`);
 }
 
-const destination = resolve(config.backupDir, timestamp());
+const completeDestination = resolve(config.backupDir, timestamp());
+const destination = `${completeDestination}.incomplete`;
 mkdirSync(destination, { recursive: true });
 
 const sourceDatabase = new DatabaseSync(config.dbPath);
@@ -29,6 +30,26 @@ if (existsSync(config.storageRoot)) {
   });
 }
 
+const copiedDatabase = new DatabaseSync(resolve(destination, "gallery.sqlite"), { readOnly: true });
+try {
+  const integrity = copiedDatabase.prepare("PRAGMA integrity_check").all();
+  if (integrity.some((row) => row.integrity_check !== "ok")) throw new Error("备份数据库完整性检查失败");
+  if (copiedDatabase.prepare("PRAGMA foreign_key_check").all().length) throw new Error("备份数据库关联检查失败");
+  const imageRoot = resolve(destination, "images");
+  const missing = copiedDatabase.prepare("SELECT id, object_key, size FROM gallery_items").all().filter((row) => {
+    const imagePath = resolve(imageRoot, row.object_key);
+    if (!imagePath.startsWith(`${imageRoot}${sep}`) || !existsSync(imagePath)) return true;
+    const stat = statSync(imagePath);
+    return !stat.isFile() || (row.size > 0 && stat.size !== row.size);
+  });
+  if (missing.length) {
+    writeFileSync(resolve(destination, "missing-images.json"), JSON.stringify(missing, null, 2));
+    throw new Error(`备份缺少或损坏 ${missing.length} 张原图，详情见 ${destination}/missing-images.json`);
+  }
+} finally {
+  copiedDatabase.close();
+}
+
 writeFileSync(resolve(destination, "backup.json"), JSON.stringify({
   createdAt: new Date().toISOString(),
   database: "gallery.sqlite",
@@ -36,4 +57,5 @@ writeFileSync(resolve(destination, "backup.json"), JSON.stringify({
   note: "不包含 .env，请单独安全备份密钥。",
 }, null, 2));
 
-console.log(`备份完成：${destination}`);
+renameSync(destination, completeDestination);
+console.log(`备份完成：${completeDestination}`);

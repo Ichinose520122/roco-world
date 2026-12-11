@@ -1,13 +1,17 @@
 "use strict";
 
 const CONFIG = Object.freeze({
-  galleryApi: "/api/gallery",
+  galleryApi: "/api/gallery?page=1",
   friendSessionApi: "/api/friend/session",
 });
 const GALLERY_BATCH_SIZE = 12;
 const ABOVE_FOLD_IMAGES = 6;
+let galleryRequest = 0;
 
 const state = {
+  pagination: null,
+  firstPage: 1,
+  loading: false,
   categories: [],
   activeCategoryId: "",
   sortDirection: "desc",
@@ -55,6 +59,7 @@ const elements = {
   commentsCount: document.querySelector("#comments-count"),
   commentsStatus: document.querySelector("#comments-status"),
   commentsList: document.querySelector("#comments-list"),
+  commentsMore: document.querySelector("#comments-more"),
   commentsLogin: document.querySelector("#comments-login"),
   commentsGuest: document.querySelector("#comments-guest"),
   commentsGuestLogin: document.querySelector("#comments-guest-login"),
@@ -83,7 +88,10 @@ async function init() {
     showFatalError(error.message);
     return;
   }
-  state.categories = normalizeGalleryData(data);
+  state.pagination = data.pagination;
+  state.categories = normalizeGalleryData({ categories: data.categories.map(category => ({
+    ...category, images: category.id === data.activeCategory ? data.images : [],
+  })) });
   if (!state.categories.length) {
     showFatalError("图库中没有分类");
     return;
@@ -91,7 +99,7 @@ async function init() {
   state.heroMode = ["manual", "featured", "all"].includes(data.settings?.heroMode)
     ? data.settings.heroMode
     : "manual";
-  state.heroImage = chooseHeroImage(data);
+  state.heroImage = normalizeHeroImage(data.heroImage);
   state.activeCategoryId = state.categories[0].id;
   renderHeroImage();
   renderTabs();
@@ -128,22 +136,6 @@ function normalizeHeroImage(image) {
     title: image.title ? String(image.title) : "",
     categoryName: image.categoryName ? String(image.categoryName) : "",
   };
-}
-
-function chooseHeroImage(data) {
-  if (state.heroMode === "manual") return normalizeHeroImage(data.heroImage);
-  const unique = new Map();
-  state.categories.forEach((category) => {
-    category.images.forEach((image) => unique.set(image.id, image));
-  });
-  const allImages = [...unique.values()];
-  const candidates = state.heroMode === "featured"
-    ? allImages.filter((image) => image.featured)
-    : allImages;
-  const pool = candidates.length ? candidates : allImages;
-  if (!pool.length) return normalizeHeroImage(data.heroImage);
-  const image = pool[Math.floor(Math.random() * pool.length)];
-  return normalizeHeroImage(image);
 }
 
 function renderHeroImage() {
@@ -188,6 +180,7 @@ function normalizeGalleryData(data) {
     id: String(category.id || `category-${categoryIndex + 1}`),
     name: String(category.name || "未命名分类"),
     virtual: Boolean(category.virtual),
+    imageCount: Number(category.imageCount || 0),
     images: Array.isArray(category.images)
       ? category.images
           .filter((image) => image && image.id)
@@ -278,7 +271,7 @@ function renderTabs() {
     const name = document.createElement("strong");
     name.textContent = category.name;
     const count = document.createElement("span");
-    count.textContent = `${category.images.length} 个瞬间`;
+    count.textContent = `${category.imageCount} 个瞬间`;
     label.append(name, count);
     button.append(label);
     button.addEventListener("click", () => selectCategory(category.id));
@@ -292,7 +285,7 @@ function selectCategory(categoryId) {
   state.activeCategoryId = categoryId;
   state.renderLimit = GALLERY_BATCH_SIZE;
   renderTabs();
-  renderGallery();
+  void loadGalleryPage();
 }
 
 function handleTabKeys(event) {
@@ -314,26 +307,42 @@ function handleTabKeys(event) {
 }
 
 function getVisibleImages() {
-  const activeCategory = state.categories.find((category) => category.id === state.activeCategoryId);
-  if (!activeCategory) return [];
-  const normalizedQuery = state.query.trim().toLocaleLowerCase("zh-CN");
-  const images = activeCategory.images.filter((image) => {
-    if (!normalizedQuery) return true;
-    const friendText = image.friendComments
-      .flatMap((comment) => [comment.authorName, comment.content]);
-    return [image.time, image.title, image.comment, image.categoryName, ...image.tags, ...friendText]
-      .join(" ")
-      .toLocaleLowerCase("zh-CN")
-      .includes(normalizedQuery);
-  });
+  return state.categories.find(category => category.id === state.activeCategoryId)?.images || [];
+}
 
-  return images.sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    if (a.featured !== b.featured) return a.featured ? -1 : 1;
-    const delta = parseTime(a.time) - parseTime(b.time);
-    if (delta !== 0) return state.sortDirection === "asc" ? delta : -delta;
-    return state.sortDirection === "asc" ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id);
-  });
+async function loadGalleryPage(append = false, photo = "", prepend = false) {
+  const requestId = ++galleryRequest;
+  const categoryId = state.activeCategoryId;
+  state.loading = true;
+  updateLoadMoreState();
+  try {
+    let page = 1;
+    if (append) page = state.pagination.page + 1;
+    if (prepend) page = state.firstPage - 1;
+    const params = new URLSearchParams({
+      page, category: categoryId, q: state.query, sort: state.sortDirection,
+    });
+    if (photo) params.set("photo", photo);
+    const data = await requestJson(`/api/gallery?${params}`);
+    if (requestId !== galleryRequest) return;
+    const category = state.categories.find(item => item.id === data.activeCategory);
+    if (!category) return;
+    const images = normalizeGalleryData({ categories: [{ ...category, images: data.images }] })[0].images;
+    let combined = images;
+    if (append) combined = [...category.images, ...images];
+    if (prepend) combined = [...images, ...category.images];
+    category.images = [...new Map(combined.map(image => [image.id, image])).values()];
+    state.activeCategoryId = data.activeCategory;
+    if (!prepend) state.pagination = data.pagination;
+    if (!append) state.firstPage = data.pagination.page;
+    state.renderLimit = category.images.length;
+    renderTabs();
+    renderGallery();
+  } catch (error) {
+    if (requestId === galleryRequest) elements.summary.textContent = error.message;
+  } finally {
+    if (requestId === galleryRequest) { state.loading = false; updateLoadMoreState(); }
+  }
 }
 
 function renderGallery() {
@@ -346,7 +355,7 @@ function renderGallery() {
     .slice(0, state.renderLimit)
     .forEach((image, index) => elements.grid.append(createImageCard(image, index)));
 
-  const count = state.visibleImages.length;
+  const count = state.pagination?.total || 0;
   const queryNote = state.query.trim() ? ` · 搜索“${state.query.trim()}”` : "";
   elements.summary.textContent = `${activeCategory.name} · ${count} 张影像${queryNote}`;
   elements.sortBadge.textContent = state.sortDirection === "desc" ? "时间倒序" : "时间正序";
@@ -357,13 +366,16 @@ function renderGallery() {
 
 function updateLoadMoreState() {
   const remaining = Math.max(0, state.visibleImages.length - state.renderLimit);
-  elements.galleryMore.hidden = remaining === 0;
-  elements.loadMore.textContent = remaining > 0
-    ? `继续加载（剩余 ${remaining} 张）`
-    : "已加载全部";
+  elements.loadMore.disabled = state.loading;
+  elements.galleryMore.hidden = remaining === 0 && !state.pagination?.hasMore;
+  elements.loadMore.textContent = state.loading ? "正在加载…" : "继续加载";
 }
 
 function loadMoreImages() {
+  if (state.pagination?.hasMore && state.renderLimit >= state.visibleImages.length) {
+    if (!state.loading) void loadGalleryPage(true);
+    return;
+  }
   const start = state.renderLimit;
   if (start >= state.visibleImages.length) return;
   state.renderLimit = Math.min(state.visibleImages.length, start + GALLERY_BATCH_SIZE);
@@ -472,10 +484,13 @@ function makeSpan(text) {
 }
 
 function bindControls() {
+  elements.commentsMore.addEventListener("click", () => {
+    const image = state.visibleImages[state.lightboxIndex];
+    if (image) void loadComments(image, true);
+  });
   elements.sortSelect.addEventListener("change", (event) => {
     state.sortDirection = event.target.value === "asc" ? "asc" : "desc";
-    state.renderLimit = GALLERY_BATCH_SIZE;
-    renderGallery();
+    void loadGalleryPage();
   });
   let searchTimer = null;
   elements.searchInput.addEventListener("input", (event) => {
@@ -483,8 +498,7 @@ function bindControls() {
     const query = event.target.value;
     searchTimer = setTimeout(() => {
       state.query = query;
-      state.renderLimit = GALLERY_BATCH_SIZE;
-      renderGallery();
+      void loadGalleryPage();
     }, 180);
   });
   elements.loadMore.addEventListener("click", loadMoreImages);
@@ -539,8 +553,17 @@ function closeLightbox() {
   if (elements.lightbox.open) elements.lightbox.close();
 }
 
-function moveLightbox(direction) {
-  const nextIndex = state.lightboxIndex + direction;
+async function moveLightbox(direction) {
+  if (state.loading) return;
+  let nextIndex = state.lightboxIndex + direction;
+  if (nextIndex < 0 && state.firstPage > 1) {
+    const currentId = state.visibleImages[state.lightboxIndex].id;
+    await loadGalleryPage(false, "", true);
+    nextIndex = state.visibleImages.findIndex(image => image.id === currentId) - 1;
+  }
+  if (nextIndex >= state.visibleImages.length && state.pagination?.hasMore && !state.loading) {
+    await loadGalleryPage(true);
+  }
   if (nextIndex < 0 || nextIndex >= state.visibleImages.length) return;
   state.lightboxIndex = nextIndex;
   updateLightbox();
@@ -559,8 +582,8 @@ function updateLightbox() {
   elements.openOriginal.href = image.url;
   elements.downloadOriginal.href = `${image.url}?download=1`;
   elements.downloadOriginal.download = `${image.time.replace(/[: ]/g, "-")}-${image.id}`;
-  elements.lightboxPrev.disabled = state.lightboxIndex === 0;
-  elements.lightboxNext.disabled = state.lightboxIndex === state.visibleImages.length - 1;
+  elements.lightboxPrev.disabled = state.lightboxIndex === 0 && state.firstPage === 1;
+  elements.lightboxNext.disabled = state.lightboxIndex === state.visibleImages.length - 1 && !state.pagination?.hasMore;
   elements.lightboxImage.alt = image.title || `${image.categoryName}大图`;
   elements.lightboxImage.classList.add("is-loading");
   elements.imageLoader.classList.add("is-visible");
@@ -590,25 +613,32 @@ function initialCommentRecord(image) {
   };
 }
 
-async function loadComments(image) {
+async function loadComments(image, append = false) {
   if (!state.commentsByImage.has(image.id)) {
     state.commentsByImage.set(image.id, initialCommentRecord(image));
   }
   const record = state.commentsByImage.get(image.id);
+  if (record.loading) return;
+  record.loading = true;
   record.error = "";
   renderComments(image.id);
   try {
-    const data = await requestJson(`/api/comments/${encodeURIComponent(image.id)}`, {
+    const params = new URLSearchParams();
+    if (append && record.nextCursor) params.set("cursor", record.nextCursor);
+    const data = await requestJson(`/api/comments/${encodeURIComponent(image.id)}?${params}`, {
       cache: "no-store",
     });
     state.commentsByImage.set(image.id, {
       total: Number(data.total || 0),
-      comments: normalizeComments(data.comments),
+      comments: append ? [...new Map([...record.comments, ...normalizeComments(data.comments)].map(comment => [comment.id, comment])).values()] : normalizeComments(data.comments),
+      nextCursor: data.nextCursor,
       error: "",
     });
     syncImageCommentSummaries(image.id);
   } catch (error) {
     record.error = error.message;
+  } finally {
+    record.loading = false;
   }
   renderComments(image.id);
 }
@@ -617,6 +647,8 @@ function renderComments(imageId) {
   const current = state.visibleImages[state.lightboxIndex];
   if (!current || current.id !== imageId) return;
   const record = state.commentsByImage.get(imageId) || initialCommentRecord(current);
+  elements.commentsMore.hidden = !record.nextCursor;
+  elements.commentsMore.disabled = Boolean(record.loading);
   elements.commentsCount.textContent = `${record.total} 条`;
   elements.commentsList.replaceChildren();
   record.comments.forEach((comment) => {
@@ -772,13 +804,23 @@ function syncImageCommentSummaries(imageId) {
   });
 }
 
-function openLinkedPhoto() {
+async function openLinkedPhoto() {
   const imageId = new URL(location.href).searchParams.get("photo");
   if (!imageId) return;
   const category = state.categories.find((item) => !item.virtual
     && item.images.some((image) => image.id === imageId))
     || state.categories.find((item) => item.images.some((image) => image.id === imageId));
-  if (!category) return;
+  if (!category) {
+    try {
+      const data = await requestJson(`/api/gallery?page=1&photo=${encodeURIComponent(imageId)}`);
+      if (!data.images?.some(image => image.id === imageId)) return;
+      state.activeCategoryId = data.activeCategory;
+      await loadGalleryPage(false, imageId);
+      const index = state.visibleImages.findIndex(image => image.id === imageId);
+      if (index >= 0) openLightbox(index);
+    } catch (error) { console.error(error); }
+    return;
+  }
   state.activeCategoryId = category.id;
   state.renderLimit = GALLERY_BATCH_SIZE;
   renderTabs();

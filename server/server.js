@@ -7,6 +7,7 @@ import { D1Database } from "./db.js";
 import { createRouter } from "./routes.js";
 import { serveStatic } from "./static.js";
 import { LocalGalleryBucket } from "./storage.js";
+import { IMAGE_PROCESSING } from "../functions/_lib/image-variants.js";
 
 class RequestTooLargeError extends Error {}
 
@@ -36,16 +37,24 @@ function requestHeaders(nodeRequest) {
   return headers;
 }
 
-async function toFetchRequest(nodeRequest) {
+function requestMetadata(nodeRequest) {
   const headers = requestHeaders(nodeRequest);
   const forwardedProto = headers.get("X-Forwarded-Proto")?.split(",")[0]?.trim();
   const protocol = forwardedProto || (nodeRequest.socket.encrypted ? "https" : "http");
   const host = headers.get("X-Forwarded-Host") || headers.get("Host") || "localhost";
   const url = `${protocol}://${host}${nodeRequest.url || "/"}`;
   const method = nodeRequest.method || "GET";
+  return { url, method, headers };
+}
+
+async function toFetchRequest(nodeRequest, metadata) {
+  const { url, method, headers } = metadata;
+  const pathname = new URL(url).pathname;
+  const maxBytes = pathname === "/api/admin/upload" || pathname === "/api/admin/import"
+    ? config.maxRequestBytes : 64 * 1024;
   const body = ["GET", "HEAD"].includes(method)
     ? null
-    : await readBody(nodeRequest, config.maxRequestBytes);
+    : await readBody(nodeRequest, maxBytes);
   return new Request(url, {
     method,
     headers,
@@ -128,35 +137,51 @@ const env = {
 const { ensureSchema } = await import("../functions/_lib/db.js");
 await ensureSchema(db);
 const router = await createRouter();
+let activeUploads = 0;
 
 async function handle(nodeRequest, nodeResponse) {
   const startedAt = performance.now();
   let request;
   let response;
+  let uploadSlot = false;
   try {
-    request = await toFetchRequest(nodeRequest);
-    const pathname = new URL(request.url).pathname;
-
-    if (pathname === "/healthz") {
-      response = healthResponse(db, bucket);
-    } else {
-      const adminPath = pathname === "/admin"
-        || pathname.startsWith("/admin/")
-        || pathname.startsWith("/api/admin/");
-      if (adminPath) response = authenticateBasic(request, config);
-
-      if (!response && pathname === "/admin") {
-        response = new Response(null, {
-          status: 308,
-          headers: { Location: "/admin/", "Cache-Control": "no-store" },
+    const metadata = requestMetadata(nodeRequest);
+    const pathname = new URL(metadata.url).pathname;
+    const adminPath = pathname === "/admin"
+      || pathname.startsWith("/admin/")
+      || pathname.startsWith("/api/admin/");
+    if (adminPath) response = authenticateBasic(new Request(metadata.url, { headers: metadata.headers }), config);
+    if (!response && pathname === "/api/admin/upload" && metadata.method === "POST") {
+      if (activeUploads >= IMAGE_PROCESSING.maxConcurrentJobs) {
+        response = Response.json({ ok: false, error: "图片处理繁忙，请稍后重试" }, {
+          status: 503, headers: { "Retry-After": "2" },
         });
+      } else {
+        activeUploads += 1;
+        uploadSlot = true;
       }
-      if (!response) response = await router.dispatch(request, env);
-      if (!response && pathname.startsWith("/api/")) {
-        response = Response.json({ ok: false, error: "接口不存在" }, { status: 404 });
+    }
+    if (response) {
+      response.headers.set("Connection", "close");
+    } else {
+      request = await toFetchRequest(nodeRequest, metadata);
+
+      if (pathname === "/healthz") {
+        response = healthResponse(db, bucket);
+      } else {
+        if (!response && pathname === "/admin") {
+          response = new Response(null, {
+            status: 308,
+            headers: { Location: "/admin/", "Cache-Control": "no-store" },
+          });
+        }
+        if (!response) response = await router.dispatch(request, env);
+        if (!response && pathname.startsWith("/api/")) {
+          response = Response.json({ ok: false, error: "接口不存在" }, { status: 404 });
+        }
+        if (!response) response = serveStatic(request, config.publicDir);
+        if (!response) response = new Response("Not found", { status: 404 });
       }
-      if (!response) response = serveStatic(request, config.publicDir);
-      if (!response) response = new Response("Not found", { status: 404 });
     }
   } catch (error) {
     if (error instanceof RequestTooLargeError) {
@@ -165,6 +190,8 @@ async function handle(nodeRequest, nodeResponse) {
       console.error(error);
       response = Response.json({ ok: false, error: "服务器内部错误" }, { status: 500 });
     }
+  } finally {
+    if (uploadSlot) activeUploads -= 1;
   }
 
   response = responseWithSecurityHeaders(response);

@@ -46,7 +46,7 @@ function headersFor(path, stat) {
     "Content-Length": String(stat.size),
     "Last-Modified": stat.mtime.toUTCString(),
     ETag: etag,
-    "Cache-Control": extension === ".html"
+    "Cache-Control": [".html", ".js", ".css"].includes(extension)
       ? "no-cache"
       : "public, max-age=3600",
     "X-Content-Type-Options": "nosniff",
