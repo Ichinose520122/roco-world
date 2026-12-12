@@ -376,21 +376,21 @@ export async function getSettings(db, keys) {
   );
 }
 
-export async function setSetting(db, key, value) {
-  const normalizedKey = String(key);
-  const normalizedValue = String(value || "");
-  if (!normalizedValue) {
-    await db.prepare("DELETE FROM gallery_settings WHERE key = ?1")
-      .bind(normalizedKey)
-      .run();
-    return "";
-  }
+export async function setSettings(db, values) {
   const now = new Date().toISOString();
-  await db.prepare(
-    `INSERT INTO gallery_settings (key, value, updated_at)
-     VALUES (?1, ?2, ?3)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).bind(normalizedKey, normalizedValue, now).run();
+  await db.batch(Object.entries(values).map(([key, value]) => {
+    if (!value) return db.prepare("DELETE FROM gallery_settings WHERE key = ?1").bind(key);
+    return db.prepare(
+      `INSERT INTO gallery_settings (key, value, updated_at)
+       VALUES (?1, ?2, ?3)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).bind(key, String(value), now);
+  }));
+}
+
+export async function setSetting(db, key, value) {
+  const normalizedValue = String(value || "");
+  await setSettings(db, { [key]: normalizedValue });
   return normalizedValue;
 }
 

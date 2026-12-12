@@ -68,6 +68,9 @@ const elements = {
   deleteButton: document.querySelector("#delete-button"),
   siteSettingsDialog: document.querySelector("#site-settings-dialog"),
   siteSettingsForm: document.querySelector("#site-settings-form"),
+  iconFile: document.querySelector("#icon-file"),
+  iconPreview: document.querySelector("#icon-preview"),
+  iconStatus: document.querySelector("#icon-status"),
   manualHeroNote: document.querySelector("#manual-hero-note"),
   friendsDialog: document.querySelector("#friends-dialog"),
   friendCreateForm: document.querySelector("#friend-create-form"),
@@ -421,6 +424,17 @@ function bindControls() {
   elements.categoryCreateForm.addEventListener("submit", createCategory);
   elements.applyCategorySettings.addEventListener("click", applyCategorySettings);
   elements.siteSettingsForm.addEventListener("submit", submitSiteSettings);
+  document.querySelector("#pick-icon").addEventListener("click", () => elements.iconFile.click());
+  elements.iconFile.addEventListener("change", previewIcon);
+  document.querySelector("#reset-icon").addEventListener("click", () => {
+    resetIconDraft(true);
+    elements.iconStatus.textContent = "保存后将恢复默认头像。";
+  });
+  elements.siteSettingsDialog.addEventListener("close", () => {
+    elements.iconFile.value = "";
+    elements.iconPreview.removeAttribute("src");
+    iconDraft = null;
+  });
   elements.friendCreateForm.addEventListener("submit", createFriend);
   elements.markAllCommentsRead.addEventListener("click", markAllCommentsRead);
 }
@@ -678,7 +692,43 @@ async function moveCategory(event) {
   }
 }
 
+let iconDraft = null;
+
+function resetIconDraft(reset = false) {
+  iconDraft = reset ? "reset" : null;
+  elements.iconFile.value = "";
+  elements.iconPreview.src = reset ? "/apple-touch-icon.png?default=1"
+    : document.querySelector('link[rel="apple-touch-icon"]').href;
+  elements.iconStatus.textContent = "";
+  elements.iconStatus.classList.remove("is-error");
+}
+
+function previewIcon() {
+  const file = elements.iconFile.files[0];
+  if (!file) return;
+  resetIconDraft();
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024) {
+    elements.iconStatus.classList.add("is-error");
+    elements.iconStatus.textContent = "请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片。";
+    return;
+  }
+  iconDraft = file;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (iconDraft !== file) return;
+    elements.iconPreview.src = reader.result;
+    elements.iconStatus.textContent = "保存后将同步更新主站和后台图标。";
+  };
+  reader.onerror = () => {
+    if (iconDraft !== file) return;
+    resetIconDraft();
+    elements.iconStatus.textContent = "读取图片失败，请重新选择。";
+  };
+  reader.readAsDataURL(file);
+}
+
 function openSiteSettings() {
+  resetIconDraft();
   const form = elements.siteSettingsForm.elements;
   form.heroMode.value = state.heroMode;
   form.recentLimit.value = String(state.recentLimit);
@@ -692,23 +742,26 @@ function openSiteSettings() {
 async function submitSiteSettings(event) {
   event.preventDefault();
   const submit = event.submitter;
-  const form = elements.siteSettingsForm.elements;
   submit.disabled = true;
   try {
-    await request("/api/admin/site-settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        heroImageId: state.heroImageId,
-        heroMode: form.heroMode.value,
-        recentLimit: Number(form.recentLimit.value),
-      }),
-    });
+    const body = new FormData(elements.siteSettingsForm);
+    if (iconDraft === "reset") body.set("resetIcon", "true");
+    else if (iconDraft) body.set("icon", iconDraft);
+    const data = await request("/api/admin/site-settings", { method: "POST", body });
+    const version = data.settings.iconVersion;
+    if (version !== undefined) {
+      for (const link of document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')) {
+        const url = new URL(link.href);
+        url.searchParams.set("v", version || "ringo-20261212");
+        link.href = url.href;
+      }
+    }
     elements.siteSettingsDialog.close();
     await loadGallery();
-    showToast("网站标题照片和最近更新设置已保存");
+    showToast("网站设置已保存");
   } catch (error) {
-    showToast(error.message, true);
+    elements.iconStatus.classList.add("is-error");
+    elements.iconStatus.textContent = error.message;
   } finally {
     submit.disabled = false;
   }

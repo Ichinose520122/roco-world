@@ -2,8 +2,9 @@ import {
   ensureSchema,
   getSettings,
   invalidateGalleryDerivedData,
-  setSetting,
+  setSettings,
 } from "../../_lib/db.js";
+import { iconSettings, MAX_ICON_BYTES } from "../../_lib/site-icon.js";
 import { apiError, cleanText, json, requireSameOrigin } from "../../_lib/http.js";
 
 export async function onRequestPost(context) {
@@ -12,7 +13,8 @@ export async function onRequestPost(context) {
 
   try {
     await ensureSchema(context.env.DB);
-    const body = await context.request.json();
+    const multipart = context.request.headers.get("Content-Type")?.startsWith("multipart/form-data");
+    const body = multipart ? Object.fromEntries(await context.request.formData()) : await context.request.json();
     const settings = await getSettings(
       context.env.DB,
       ["hero_image_id", "hero_mode", "recent_limit"],
@@ -41,11 +43,26 @@ export async function onRequestPost(context) {
       : Number(body.recentLimit);
     if (![30, 50, 100].includes(recentLimit)) return apiError("最近更新数量只能是 30、50 或 100");
 
-    await setSetting(context.env.DB, "hero_image_id", heroImageId);
-    await setSetting(context.env.DB, "hero_mode", heroMode);
-    await setSetting(context.env.DB, "recent_limit", String(recentLimit));
+    let icon = {};
+    if (multipart && body.icon) {
+      if (!(body.icon instanceof File) || !body.icon.size) return apiError("请选择图标文件");
+      if (body.icon.size > MAX_ICON_BYTES) return apiError("网站图标不能超过 5 MB", 413);
+      try {
+        icon = await iconSettings(body.icon);
+      } catch {
+        return apiError("请使用有效的静态 PNG、JPEG 或 WebP 图片，最多 2400 万像素");
+      }
+    } else if (body.resetIcon === "true") {
+      icon = await iconSettings(null);
+    }
+    await setSettings(context.env.DB, {
+      hero_image_id: heroImageId,
+      hero_mode: heroMode,
+      recent_limit: String(recentLimit),
+      ...icon,
+    });
     await invalidateGalleryDerivedData(context);
-    return json({ ok: true, settings: { heroImageId, heroMode, recentLimit } });
+    return json({ ok: true, settings: { heroImageId, heroMode, recentLimit, iconVersion: icon.site_icon_version } });
   } catch (error) {
     console.error(error);
     return apiError("保存网站设置失败", 500);

@@ -5,6 +5,7 @@ import { installCache } from "./cache.js";
 import { config, publicConfigSummary } from "./config.js";
 import { D1Database } from "./db.js";
 import { createRouter } from "./routes.js";
+import { MAX_ICON_BYTES } from "../functions/_lib/site-icon.js";
 import { serveStatic } from "./static.js";
 import { LocalGalleryBucket } from "./storage.js";
 import { IMAGE_PROCESSING } from "../functions/_lib/image-variants.js";
@@ -47,11 +48,16 @@ function requestMetadata(nodeRequest) {
   return { url, method, headers };
 }
 
+function isIconUpload(pathname, headers) {
+  return pathname === "/api/admin/site-settings" && headers.get("content-type")?.startsWith("multipart/form-data");
+}
+
 async function toFetchRequest(nodeRequest, metadata) {
   const { url, method, headers } = metadata;
   const pathname = new URL(url).pathname;
   const maxBytes = pathname === "/api/admin/upload" || pathname === "/api/admin/import"
-    ? config.maxRequestBytes : 64 * 1024;
+    ? config.maxRequestBytes
+    : isIconUpload(pathname, headers) ? MAX_ICON_BYTES + 64 * 1024 : 64 * 1024;
   const body = ["GET", "HEAD"].includes(method)
     ? null
     : await readBody(nodeRequest, maxBytes);
@@ -151,7 +157,8 @@ async function handle(nodeRequest, nodeResponse) {
       || pathname.startsWith("/admin/")
       || pathname.startsWith("/api/admin/");
     if (adminPath) response = authenticateBasic(new Request(metadata.url, { headers: metadata.headers }), config);
-    if (!response && pathname === "/api/admin/upload" && metadata.method === "POST") {
+    if (!response && metadata.method === "POST"
+      && (pathname === "/api/admin/upload" || isIconUpload(pathname, metadata.headers))) {
       if (activeUploads >= IMAGE_PROCESSING.maxConcurrentJobs) {
         response = Response.json({ ok: false, error: "图片处理繁忙，请稍后重试" }, {
           status: 503, headers: { "Retry-After": "2" },
@@ -179,7 +186,7 @@ async function handle(nodeRequest, nodeResponse) {
         if (!response && pathname.startsWith("/api/")) {
           response = Response.json({ ok: false, error: "接口不存在" }, { status: 404 });
         }
-        if (!response) response = serveStatic(request, config.publicDir);
+        if (!response) response = await serveStatic(request, config.publicDir, db);
         if (!response) response = new Response("Not found", { status: 404 });
       }
     }

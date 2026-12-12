@@ -1,3 +1,5 @@
+import { getSetting, getSettings } from "../functions/_lib/db.js";
+import { ICON_KEYS } from "../functions/_lib/site-icon.js";
 import { readFileSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 
@@ -54,9 +56,10 @@ function headersFor(path, stat) {
   };
 }
 
-export function serveStatic(request, publicDir) {
+export async function serveStatic(request, publicDir, db) {
   if (!["GET", "HEAD"].includes(request.method)) return null;
-  const pathname = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const { pathname } = url;
   const resolved = resolvePublicPath(publicDir, pathname);
   if (resolved.error) {
     return new Response("Not found", { status: resolved.error });
@@ -71,6 +74,27 @@ export function serveStatic(request, publicDir) {
   if (!stat.isFile()) return new Response("Not found", { status: 404 });
 
   const headers = headersFor(resolved.path, stat);
+  const iconKey = ICON_KEYS.get(pathname);
+  let body;
+  if (db && iconKey) {
+    headers["Cache-Control"] = "no-cache";
+    if (!url.searchParams.has("default")) {
+      const values = await getSettings(db, ["site_icon_version", iconKey]);
+      if (values[iconKey] && /^[a-f0-9]{16}$/.test(values.site_icon_version)) {
+        body = Buffer.from(values[iconKey], "base64");
+        headers.ETag = `"icon-${iconKey}-${values.site_icon_version}"`;
+        delete headers["Last-Modified"];
+      }
+    }
+  } else if (db && extname(resolved.path) === ".html") {
+    const version = await getSetting(db, "site_icon_version");
+    if (/^[a-f0-9]{16}$/.test(version)) {
+      headers.ETag = headers.ETag.replace(/"$/, `-${version}"`);
+      delete headers["Last-Modified"];
+      body = Buffer.from(readFileSync(resolved.path, "utf8").replaceAll("?v=ringo-20261212", `?v=${version}`));
+    }
+  }
+  if (body) headers["Content-Length"] = String(body.length);
   if (request.headers.get("If-None-Match") === headers.ETag) {
     return new Response(null, {
       status: 304,
@@ -78,7 +102,7 @@ export function serveStatic(request, publicDir) {
     });
   }
 
-  return new Response(request.method === "HEAD" ? null : readFileSync(resolved.path), {
+  return new Response(request.method === "HEAD" ? null : body ?? readFileSync(resolved.path), {
     status: 200,
     headers,
   });
