@@ -548,7 +548,7 @@ def main():
     global opt
     opt = parser.parse_args()
     if opt.no_color or opt.json or opt.quiet:
-        os.environ.update(NO_COLOR="1", COMPOSE_ANSI="never", RCLONE_COLOR="never")
+        os.environ.update(NO_COLOR="1", COMPOSE_ANSI="never")
     if opt.action == "help":
         parser.print_help()
         for cmd, label in commands.items():
