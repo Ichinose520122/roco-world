@@ -51,7 +51,10 @@ confirm() { printf '%s\n' "$1" | script -qec "bash '$script' $2" /dev/null; }
 reject() { if "$@"; then echo "Unexpected success: $*" >&2; exit 1; fi; }
 cli backup --dry-run
 test -z "$(ls -A mock)"
+summary=data/.roco-r2-status.json
+test ! -e "$summary"
 cli backup
+python3 -c 'import json,sys; data=json.load(open(sys.argv[1])); assert data["snapshots"] == 1 and data["latest"]' "$summary"
 cli verify --full
 cli list --json
 first=$(basename mock/database/v2/*.sqlite)
@@ -60,6 +63,10 @@ cp "mock/database/v2/$first" mock/database/gallery-2020-02-01T16-30-00Z.sqlite
 cli verify 2020-02-02
 cli restore latest --dry-run
 cli status
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["snapshots"] == 1' "$summary"
+reject cli status --publish --dry-run
+cli status --publish
+python3 -c 'import json,sys; data=json.load(open(sys.argv[1])); assert data["snapshots"] == 2 and set(data) == {"latest","checkedAt","snapshots"}' "$summary"
 reject cli restore latest </dev/null
 reject flock "$LOCK_FILE" bash "$script" backup
 cp "mock/database/v2/$first" saved

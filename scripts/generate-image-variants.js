@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { config } from "../server/config.js";
 import { D1Database } from "../server/db.js";
-import { LocalGalleryBucket } from "../server/storage.js";
+import { createGalleryStorage } from "../server/storage.js";
 import { ensureSchema, listRows } from "../functions/_lib/db.js";
 import {
   createImageVariants,
@@ -16,7 +16,7 @@ const limit = limitArgument
   : Number.POSITIVE_INFINITY;
 
 const db = new D1Database(config.dbPath);
-const bucket = new LocalGalleryBucket(config.storageRoot);
+const bucket = createGalleryStorage(config);
 
 let generated = 0;
 let skipped = 0;
@@ -31,10 +31,10 @@ try {
     const thumbnailKey = variantObjectKey(row.object_key, "thumbnail");
     const previewKey = variantObjectKey(row.object_key, "preview");
     const [existingThumbnail, existingPreview] = await Promise.all([
-      bucket.get(thumbnailKey),
-      bucket.get(previewKey),
+      bucket.head(thumbnailKey),
+      bucket.head(previewKey),
     ]);
-    if (!force && existingThumbnail && existingPreview) {
+    if (!force && existingThumbnail?.size && existingPreview?.size) {
       skipped += 1;
       continue;
     }
@@ -45,13 +45,13 @@ try {
       const input = Buffer.from(await new Response(original.body).arrayBuffer());
       const variants = await createImageVariants(input);
 
-      if (force || !existingThumbnail) {
+      if (force || !existingThumbnail?.size) {
         await bucket.put(thumbnailKey, variants.thumbnail.buffer, {
           httpMetadata: { contentType: "image/webp" },
           customMetadata: { galleryId: row.id, variant: "thumbnail", managedBy: "backfill" },
         });
       }
-      if (force || !existingPreview) {
+      if (force || !existingPreview?.size) {
         await bucket.put(previewKey, variants.preview.buffer, {
           httpMetadata: { contentType: "image/webp" },
           customMetadata: { galleryId: row.id, variant: "preview", managedBy: "backfill" },

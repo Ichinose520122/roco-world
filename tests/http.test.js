@@ -80,6 +80,20 @@ test("HTTP server protects admin and preserves friend sessions", async () => {
     assert.equal(denied.status, 401);
     assert.match(denied.headers.get("www-authenticate") || "", /^Basic /);
 
+    const endpoint = origin + "/api/admin/status";
+    assert.equal((await fetch(endpoint)).status, 401);
+    const status = await fetch(endpoint, { headers: { authorization } });
+    assert.equal(status.status, 200);
+    assert.equal(status.headers.get("cache-control"), "no-store");
+    const summary = await status.json();
+    assert.equal(summary.driver, "local");
+    assert.equal(summary.storage.images, 0);
+    assert.ok(summary.database.bytes > 0);
+    assert.ok(summary.disk.totalBytes > 0);
+    assert.equal(summary.backup, null);
+    assert.equal(summary.uploads.limit, 1);
+    assert.ok(!JSON.stringify(summary).includes(root));
+
     const blockedUpload = await new Promise((resolveStatus, reject) => {
       const request = httpRequest(`${origin}/api/admin/upload`, {
         method: "POST", headers: { "Content-Length": "25000000" },

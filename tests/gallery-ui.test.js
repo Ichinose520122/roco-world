@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
-
-const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+import { createGallery } from "../public/modules/gallery.js";
 
 // Exercise the actual page state and navigation with an in-memory card list.
 function galleryClient(fetch) {
@@ -16,7 +13,15 @@ function galleryClient(fetch) {
     prepend(fragment) { cards.unshift(...fragment); },
     setAttribute() {},
   };
+  let created = 0;
   const document = {
+    createElement(tag) {
+      if (tag === "article") created++;
+      return {
+        dataset: {}, append() {}, addEventListener() {}, setAttribute() {},
+        getBoundingClientRect: () => ({ top: 0 }),
+      };
+    },
     body: { style: {} },
     addEventListener() {},
     createDocumentFragment() {
@@ -26,21 +31,16 @@ function galleryClient(fetch) {
     querySelector(selector) {
       if (selector === "#gallery-grid") return grid;
       return {
-        children: [], reset() {}, showModal() { this.open = true; },
-        classList: { add() {}, remove() {} },
+        children: [], replaceChildren() {}, append() {}, reset() {}, showModal() { this.open = true; },
+        classList: { add() {}, remove() {}, toggle() {} },
       };
     },
   };
-  return runInNewContext(source + `
-    let created = 0;
-    renderTabs = renderHeroImage = loadComments = () => {};
-    createImageCard = image => {
-      created++;
-      return { id: image.id, getBoundingClientRect: () => ({ top: 0 }) };
-    };
-    ({ state, elements, loadGalleryPage, moveLightbox, openImageById, cardsCreated: () => created,
-       retry: () => loadGalleryPage(failedRequest) });
-  `, { document, window: { scrollBy() {} }, fetch, AbortController, URLSearchParams });
+  const client = createGallery({
+    document, window: { scrollBy() {} },
+    requestJson: async url => url.startsWith("/api/comments/") ? { comments: [] } : (await fetch(url)).json(),
+  });
+  return { ...client, cardsCreated: () => created };
 }
 
 function pageResponse(url) {

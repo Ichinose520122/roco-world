@@ -1,3 +1,11 @@
 .git
 node_modules
 .env
+.env.*
+data/
+images/
+backups/
+*.sqlite
+*.sqlite-*
+*.tar.gz
+compose.images-v2.yaml

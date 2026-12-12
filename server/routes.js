@@ -4,6 +4,7 @@ const ROUTE_SPECS = [
   ["/api/comments/:imageId", () => import("../functions/api/comments/[imageId].js")],
   ["/gallery/:id", () => import("../functions/gallery/[id].js")],
 
+  ["/api/admin/status", () => import("../functions/api/admin/status.js")],
   ["/api/admin/gallery", () => import("../functions/api/admin/gallery.js")],
   ["/api/admin/gallery/:id", () => import("../functions/api/admin/gallery/[id].js")],
   ["/api/admin/upload", () => import("../functions/api/admin/upload.js")],

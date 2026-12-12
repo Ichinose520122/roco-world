@@ -1,13 +1,5 @@
-import {
-  createReadStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { createReadStream, mkdirSync, statSync } from "node:fs";
+import { mkdir, readFile, readdir, rename, stat, statfs, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -16,8 +8,27 @@ function ignoreMissing(error) {
   if (error?.code !== "ENOENT") throw error;
 }
 
+async function writeAtomic(path, value) {
+  const temporaryPath = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporaryPath, value, { flag: "wx" });
+    await rename(temporaryPath, path);
+  } catch (error) {
+    await unlink(temporaryPath).catch(ignoreMissing);
+    throw error;
+  }
+}
+
+// Gallery storage contract: put/get/delete for content, head for metadata only,
+// list for a bounded inventory, capacity for disk accounting, health for probes.
+export function createGalleryStorage({ storageDriver = "local", storageRoot }) {
+  if (storageDriver !== "local") throw new Error("STORAGE_DRIVER 目前仅支持 local");
+  return new LocalGalleryBucket(storageRoot);
+}
+
 export class LocalGalleryBucket {
   constructor(root) {
+    this.driver = "local";
     this.root = resolve(root);
     mkdirSync(this.root, { recursive: true });
   }
@@ -45,11 +56,9 @@ export class LocalGalleryBucket {
 
   async put(key, value, options = {}) {
     const path = this.pathFor(key);
-    mkdirSync(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true });
     const buffer = Buffer.from(value);
-    const temporaryPath = `${path}.${randomUUID()}.tmp`;
-    writeFileSync(temporaryPath, buffer, { flag: "wx" });
-    renameSync(temporaryPath, path);
+    await writeAtomic(path, buffer);
 
     const metadata = {
       contentType: String(options.httpMetadata?.contentType || "application/octet-stream"),
@@ -57,49 +66,72 @@ export class LocalGalleryBucket {
       etag: `"${createHash("sha256").update(buffer).digest("hex")}"`,
       updatedAt: new Date().toISOString(),
     };
-    writeFileSync(this.metadataPath(path), JSON.stringify(metadata, null, 2), "utf8");
+    await writeAtomic(this.metadataPath(path), JSON.stringify(metadata, null, 2));
+  }
+
+  async head(key) {
+    const info = await stat(this.pathFor(key)).catch(ignoreMissing);
+    return info?.isFile() ? { size: info.size, mtime: info.mtime } : null;
   }
 
   async get(key) {
+    const info = await this.head(key);
+    if (!info) return null;
     const path = this.pathFor(key);
-    if (!existsSync(path)) return null;
-    const stat = statSync(path);
-    if (!stat.isFile()) return null;
-
     let metadata = {};
     try {
-      metadata = JSON.parse(readFileSync(this.metadataPath(path), "utf8"));
+      metadata = JSON.parse(await readFile(this.metadataPath(path), "utf8"));
     } catch {
       metadata = {};
     }
     const etag = metadata.etag
-      || `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+      || `W/"${info.size.toString(16)}-${info.mtime.getTime().toString(16)}"`;
     const contentType = String(metadata.contentType || "");
 
+    // Conditional requests can return 304 without opening the image.
+    let body;
     return {
-      body: Readable.toWeb(createReadStream(path)),
-      size: stat.size,
+      get body() {
+        return body ??= Readable.toWeb(createReadStream(path));
+      },
+      size: info.size,
       etag,
       httpEtag: etag,
       writeHttpMetadata(headers) {
         if (contentType) headers.set("Content-Type", contentType);
-        headers.set("Content-Length", String(stat.size));
-        headers.set("Last-Modified", stat.mtime.toUTCString());
+        headers.set("Content-Length", String(info.size));
+        headers.set("Last-Modified", info.mtime.toUTCString());
       },
     };
   }
 
   async delete(key) {
     const path = this.pathFor(key);
-    try {
-      unlinkSync(path);
-    } catch (error) {
-      ignoreMissing(error);
-    }
-    try {
-      unlinkSync(this.metadataPath(path));
-    } catch (error) {
-      ignoreMissing(error);
+    await unlink(path).catch(ignoreMissing);
+    await unlink(this.metadataPath(path)).catch(ignoreMissing);
+  }
+
+  async capacity() {
+    const fs = await statfs(this.root);
+    return { totalBytes: fs.blocks * fs.bsize, freeBytes: fs.bavail * fs.bsize };
+  }
+
+  // Include sidecars and unreferenced files in usage. Skip symbolic links.
+  async *list() {
+    const dirs = [""];
+    while (dirs.length) {
+      const prefix = dirs.pop();
+      const entries = await readdir(resolve(this.root, prefix), { withFileTypes: true });
+      for (let i = 0; i < entries.length; i += 16) {
+        const batch = await Promise.all(entries.slice(i, i + 16).map(async entry => {
+          const key = prefix + entry.name;
+          if (entry.isDirectory()) dirs.push(key + "/");
+          if (!entry.isFile()) return null;
+          const info = await this.head(key);
+          return info && { key, size: info.size };
+        }));
+        for (const file of batch) if (file) yield file;
+      }
     }
   }
 

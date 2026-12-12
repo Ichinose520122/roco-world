@@ -1,0 +1,11 @@
+node_modules
+.env
+.env.*
+!.env.example
+/data/
+/images/
+/backups/
+*.sqlite
+*.sqlite-*
+*.tar.gz
+compose.images-v2.yaml

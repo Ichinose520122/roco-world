@@ -176,9 +176,12 @@ def catalog():
     return dict(sorted(result.items(), reverse=True))
 
 
+def snapshot_time(name):
+    return dt.datetime.strptime(SNAP.fullmatch(name)[1], STAMP).replace(tzinfo=dt.timezone.utc)
+
+
 def localtime(name):
-    stamp = dt.datetime.strptime(SNAP.fullmatch(name)[1], STAMP).replace(tzinfo=dt.timezone.utc)
-    return stamp.astimezone(LOCAL).strftime("%Y-%m-%d %H:%M:%S")
+    return snapshot_time(name).astimezone(LOCAL).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def choose(names, target):
@@ -222,11 +225,37 @@ def publish(local, remote):
     require(digest(downloaded) == digest(local), "上传后回读校验失败")
     downloaded.unlink()
 
+
+def publish_status(root, snapshots):
+    latest = max(snapshots, default=None)
+    summary = {"checkedAt": dt.datetime.now(dt.timezone.utc).isoformat(), "snapshots": len(snapshots),
+               "latest": snapshot_time(latest).isoformat() if latest else None}
+    with tempfile.TemporaryDirectory(dir=root, prefix=".roco-status-") as tmp:
+        path = Path(tmp) / "status.json"
+        path.write_text(json.dumps(summary), encoding="utf-8")
+        path.chmod(0o644)
+        path.replace(root / ".roco-r2-status.json")
+
+
+def status():
+    root, image, running = app_info()
+    if (root / ".roco-swap.json").exists():
+        return report(interrupted=True, running=running, rollback="请执行 ./roco.sh rollback")
+    snapshots = catalog()
+    if opt.publish:
+        publish_status(root, snapshots)
+    return report(running=running, image=image, counts=database(root / DB, False)[0],
+                  free_mib=shutil.disk_usage(root).free // CHUNK, snapshots=len(snapshots),
+                  latest=next(iter(snapshots), None), interrupted=(root / ".roco-swap.json").exists(),
+                  rollback=sorted(p.name for p in root.glob(".pre-r2-restore-*") if (p / DB).exists()))
+
+
 def backup():
     root, image, running = app_info()
     require(not (root / ".roco-swap.json").exists(), "上次切换未完成，请先执行 rollback")
     name = "gallery-" + dt.datetime.now(dt.timezone.utc).strftime(STAMP) + ".sqlite"
-    require(name not in catalog(), "该时间点已有快照")
+    snapshots = catalog()
+    require(name not in snapshots, "该时间点已有快照")
     with tempfile.TemporaryDirectory(dir=root, prefix=".roco-backup-") as tmp:
         stage = Path(tmp)
         dbfile = stage / DB
@@ -292,6 +321,11 @@ def backup():
         index = stage / "manifest.json"
         index.write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         publish(index, manifest_path(name))
+        snapshots[name] = True
+        try:
+            publish_status(root, snapshots)
+        except (OSError, ValueError) as exc:
+            print(f"R2 备份已完成，后台摘要更新失败：{exc}", file=sys.stderr)
         report(backup=name, counts=counts, files=len(manifest["files"]), uploaded=len(changed))
 
 
@@ -540,6 +574,7 @@ def main():
     parser = argparse.ArgumentParser(prog="roco.sh", description="洛克图库 · R2 备份与恢复")
     parser.add_argument("action", nargs="?", choices=[*commands, "menu", "help"], default="menu")
     parser.add_argument("target", nargs="?", help="latest、北京时间 YYYY-MM-DD、快照全名或本地回滚目录名")
+    parser.add_argument("--publish", action="store_true", help="将 status 的快照摘要同步到管理后台")
     parser.add_argument("--full", action="store_true", help="verify 下载并在隔离容器试读")
     parser.add_argument("--dry-run", action="store_true", help="预览备份、恢复或回滚，不上传或切换")
     parser.add_argument("--no-color", action="store_true", help="关闭 Docker 和 rclone 彩色输出")
@@ -566,6 +601,8 @@ def main():
         require(1 <= n <= len(commands), "无效编号")
         opt.action = list(commands)[n - 1]
     require(REMOTE and REMOTE != "/" and not REMOTE.startswith("-"), "远端配置无效")
+    if opt.publish and (opt.action != "status" or opt.dry_run):
+        parser.error("--publish 只适用于 status，不能与 --dry-run 同用")
     if opt.full and (opt.action != "verify" or opt.dry_run):
         parser.error("--full 只适用于 verify，不能与 --dry-run 同用")
     if opt.target and opt.action not in ("restore", "verify", "rollback"):
@@ -573,21 +610,16 @@ def main():
     if opt.action == "list":
         return report(**{name: localtime(name) + ("  v2" if modern else "  legacy")
                          for name, modern in catalog().items()})
-    if opt.action == "status":
-        root, image, running = app_info()
-        if (root / ".roco-swap.json").exists():
-            return report(interrupted=True, running=running, rollback="请执行 ./roco.sh rollback")
-        snapshots = catalog()
-        return report(running=running, image=image, counts=database(root / DB, False)[0],
-                      free_mib=shutil.disk_usage(root).free // CHUNK, snapshots=len(snapshots),
-                      latest=next(iter(snapshots), None), interrupted=(root / ".roco-swap.json").exists(),
-                      rollback=sorted(p.name for p in root.glob(".pre-r2-restore-*") if (p / DB).exists()))
+    if opt.action == "status" and not opt.publish:
+        return status()
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with LOCK.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("已有图库任务正在运行，请稍后重试")
+        if opt.action == "status":
+            return status()
         if opt.action == "backup":
             backup()
         elif opt.action == "cleanup":

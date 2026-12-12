@@ -8,8 +8,8 @@
     <link rel="icon" href="/favicon.ico?v=ringo-20261212" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="/favicon.png?v=ringo-20261212" type="image/png" sizes="96x96" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=ringo-20261212" sizes="180x180" />
-    <link rel="stylesheet" href="./admin.css?v=site-icon-v1" />
-    <script src="./admin.js?v=site-icon-v1" defer></script>
+    <link rel="stylesheet" href="./admin.css?v=modules-1" />
+    <script type="module" src="./admin.js?v=modules-1"></script>
   </head>
   <body>
     <header class="admin-header">
@@ -37,6 +37,7 @@
         <button id="open-comments" type="button">
           留言管理 <span class="notification-count" id="unread-comment-count" hidden>0</span>
         </button>
+        <button id="open-status" type="button">系统状态</button>
         <a class="export-action" href="/api/admin/export">导出私有 gallery</a>
       </section>
 
@@ -86,6 +87,20 @@
         <p>可以上传新的游戏截图。</p>
       </div>
     </main>
+
+    <dialog id="system-status" aria-labelledby="status-title">
+      <section class="status-panel">
+        <header>
+          <h2 id="status-title">系统状态</h2>
+          <button class="close-button" type="button" data-close="system-status" aria-label="关闭">×</button>
+        </header>
+        <div class="status-grid" id="status-grid"></div>
+        <footer>
+          <span id="status-message" role="status"></span>
+          <button id="refresh-status" type="button">刷新状态</button>
+        </footer>
+      </section>
+    </dialog>
 
     <dialog id="category-dialog">
       <section class="category-manager">

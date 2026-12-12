@@ -86,7 +86,7 @@ main { padding: 20px 0 60px; }
 
 .summary-bar { justify-content: space-between; min-height: 42px; color: var(--muted); font-size: 12px; }
 .summary-bar p { margin: 0; }
-.actions { margin-bottom: 12px; }
+.actions { margin-bottom: 12px; flex-wrap: wrap; }
 .export-action { position: relative; overflow: hidden; font-size: 13px; cursor: pointer; }
 
 .action-count,
@@ -444,7 +444,6 @@ dialog::backdrop { background: rgba(76, 49, 58, 0.55); backdrop-filter: blur(5px
 
 @media (max-width: 720px) {
   .admin-header, main { width: min(100% - 24px, 1180px); }
-  .actions { flex-wrap: wrap; }
   .filters { display: grid; grid-template-columns: 1fr 1fr; }
   .filters input { grid-column: 1 / -1; }
   .bulk-bar { position: static; }
@@ -486,3 +485,28 @@ dialog::backdrop { background: rgba(76, 49, 58, 0.55); backdrop-filter: blur(5px
 }
 
 .friend-permissions { display: grid; gap: 6px; }
+
+.status-panel { padding: 20px; }
+.status-panel header, .status-panel footer, .status-card h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.status-panel h2 { margin: 0; font-size: 19px; }
+.status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.status-card { padding: 15px; border-radius: 14px; border: 1px solid #eed9d6; background: #fff; }
+.status-card:last-child { grid-column: 1 / -1; background: #fff7f4; }
+.status-card h3 { font-size: 13px; margin: 0 0 8px; }
+.status-card h3 span { color: #346849; background: #e8f4eb; padding: 3px 9px; font-size: 11px; border-radius: 1em; }
+.status-card.warning h3 span { color: #934827; background: #fff0df; }
+.status-card strong { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+.status-card p, #status-message { color: #815e65; font-size: 12px; line-height: 1.6; }
+.status-card p { margin: 4px 0 0; }
+.status-card progress { display: block; width: 100%; height: 9px; margin-top: 10px; accent-color: var(--accent); }
+.status-panel footer button { flex-shrink: 0; }
+@media (max-width: 620px) {
+  .status-panel { padding: 14px; }
+  .status-grid { grid-template-columns: 1fr; gap: 8px; margin: 10px 0; }
+  .status-card { padding: 12px; }
+}

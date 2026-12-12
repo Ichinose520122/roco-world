@@ -1,13 +1,14 @@
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { authenticateBasic } from "./auth.js";
+import { createStatusReader } from "./status.js";
 import { installCache } from "./cache.js";
 import { config, publicConfigSummary } from "./config.js";
 import { D1Database } from "./db.js";
 import { createRouter } from "./routes.js";
 import { MAX_ICON_BYTES } from "../functions/_lib/site-icon.js";
 import { serveStatic } from "./static.js";
-import { LocalGalleryBucket } from "./storage.js";
+import { createGalleryStorage } from "./storage.js";
 import { IMAGE_PROCESSING } from "../functions/_lib/image-variants.js";
 
 class RequestTooLargeError extends Error {}
@@ -131,8 +132,10 @@ installCache({
 });
 
 const db = new D1Database(config.dbPath);
-const bucket = new LocalGalleryBucket(config.storageRoot);
+const bucket = createGalleryStorage(config);
+let activeUploads = 0;
 const env = {
+  readStatus: createStatusReader({ db, bucket, dataDir: config.dataDir, activeUploads: () => activeUploads }),
   DB: db,
   GALLERY_BUCKET: bucket,
   MAX_UPLOAD_BYTES: String(config.maxUploadBytes),
@@ -143,7 +146,6 @@ const env = {
 const { ensureSchema } = await import("../functions/_lib/db.js");
 await ensureSchema(db);
 const router = await createRouter();
-let activeUploads = 0;
 
 async function handle(nodeRequest, nodeResponse) {
   const startedAt = performance.now();

@@ -2,7 +2,7 @@
 
 这是一个适合单台 VPS 部署的私人图片图库，包含公开图库、管理后台、批量上传、分类、置顶、精选、标题图、好友登录和照片留言。
 
-当前版本使用：
+当前版本采用以下组件。
 
 - Node.js 24
 - SQLite
@@ -11,6 +11,18 @@
 - Docker Compose
 - GitHub Actions + GitHub Container Registry（GHCR）
 - Sharp 上传时生成 WebP 缩略图和预览图
+
+## 系统状态
+
+登录 `/admin/` 后打开“系统状态”，可查看应用进程运行时间、常驻内存、正在进行的上传任务、SQLite 数据库大小，以及分组、好友和留言数量。状态接口 `GET /api/admin/status` 沿用后台认证。公开健康检查仍使用 `/healthz`。
+
+| 项目 | 统计方式与提示 |
+| --- | --- |
+| 图片文件 | 从图库索引核对原图、缩略图和预览图，分项统计缺失或空文件。容量按图片目录中的实际文件字节数合计，包含元数据及未被索引引用的文件。 |
+| 图片所在磁盘 | 显示图片所在文件系统的总量与可用空间。可用空间不超过 10% 时提示空间紧张。 |
+| R2 最近快照 | 显示最近一次同步的快照摘要及同步时间。最新快照超过 7 天时提醒，未同步时显示操作提示。 |
+
+图片盘点仅在访问状态接口时执行，结果缓存 60 秒。点击“刷新状态”会重新盘点，同时读取本地备份摘要。上传或删除期间出现临时差异时，可在操作完成后刷新。文件盘点仅检查存在性与非零大小。缺少缩略图或预览图时可按[第五节](#五为已有图片生成缩略图和预览图)补齐，缺少原图时应先检查挂载和备份。
 
 ## 网站图标
 
@@ -192,7 +204,7 @@ unset GHCR_TOKEN
 ```bash
 git clone https://github.com/你的用户名/你的仓库名.git
 cd 你的仓库名
-cp .env.example .env
+cp -n .env.example .env
 ```
 
 生成随机密码：
@@ -349,7 +361,17 @@ Cache-Control: public, max-age=31536000, immutable
 
 ## 六、备份与恢复
 
-使用 R2 时，可将 [deploy/roco.sh](deploy/roco.sh) 安装到 Compose 项目目录。运行 `./roco.sh` 打开菜单，或用 `./roco.sh backup` 在线备份、`./roco.sh verify` 校验、`./roco.sh restore` 选择恢复点。详见 [R2 备份与恢复说明](docs/R2.md)。以下命令适用于本地备份。
+### R2 备份与状态同步
+
+使用标准单数据卷部署时，按 [R2 备份与恢复说明](docs/R2.md) 在主机安装或更新 [deploy/roco.sh](deploy/roco.sh)。更新应用镜像不会替换主机脚本。已有快照可在 Compose 项目目录执行一次以下命令。
+
+```bash
+./roco.sh status --publish
+```
+
+`./roco.sh status` 默认为只读。`./roco.sh backup` 成功发布快照后自动同步摘要，日常备份无需增加步骤。后台仅从数据卷读取快照数、最新快照时间和摘要同步时间，无需访问 Docker 套接字或 rclone 凭据。摘要仅反映上次同步的结果，校验快照请执行 `./roco.sh verify`。执行 `./roco.sh restore` 可选择恢复点。
+
+以下命令适用于本地备份。
 
 ### 创建备份
 
@@ -534,11 +556,21 @@ docker compose up -d
 
 ## 十、直接运行与开发测试
 
-本地需要 Node.js 24：
+公开图库和管理后台使用原生 ES 模块，无需前端构建步骤。修改模块时应一并发布入口与其依赖的文件。
+
+| 位置 | 职责 |
+| --- | --- |
+| [public/app.js](public/app.js) 和 [public/modules/](public/modules/) | 公开图库入口、分页筛选、卡片、大图浏览、好友及留言 |
+| [public/admin/admin.js](public/admin/admin.js) 和 [public/admin/modules/](public/admin/modules/) | 后台入口、图片编辑、分组、网站设置、好友、留言及系统状态 |
+| [public/shared/api.js](public/shared/api.js) | 统一处理 JSON 请求及错误响应 |
+| [server/storage.js](server/storage.js) | 应用与变体补齐脚本共用图片存储接口。当前 `STORAGE_DRIVER` 仅支持默认值 `local`，文件位置由 `STORAGE_ROOT` 指定。 |
+| [server/status.js](server/status.js) | 汇总数据库、图片盘点、磁盘和备份摘要 |
+
+本地开发需要 Node.js 24。首次启动前按第三节设置 `.env` 中的管理员密码与好友密钥。已有配置时保留原文件。
 
 ```bash
 npm ci
-cp .env.example .env
+cp -n .env.example .env
 npm run check
 npm start
 ```
