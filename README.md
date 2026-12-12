@@ -349,6 +349,8 @@ Cache-Control: public, max-age=31536000, immutable
 
 ## 六、备份与恢复
 
+使用 R2 时，可将 [deploy/roco.sh](deploy/roco.sh) 安装到 Compose 项目目录。运行 `./roco.sh` 打开菜单，或用 `./roco.sh backup` 在线备份、`./roco.sh verify` 校验、`./roco.sh restore` 选择恢复点。详见 [R2 备份与恢复说明](docs/R2.md)。以下命令适用于本地备份。
+
 ### 创建备份
 
 访问量低且后台没有执行上传/删除时，可以在线备份：
