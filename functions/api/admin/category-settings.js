@@ -1,4 +1,4 @@
-import { listCategories } from "../../_lib/categories.js";
+import { categoryNameTaken, listCategories } from "../../_lib/categories.js";
 import { ensureSchema, invalidateGalleryDerivedData } from "../../_lib/db.js";
 import { apiError, cleanText, json, requireSameOrigin } from "../../_lib/http.js";
 
@@ -32,15 +32,12 @@ export async function onRequestPost(context) {
       return apiError("分组名称不能为空");
     }
 
-    const normalizedNames = categories.map((category) => category.name.toLocaleLowerCase("zh-CN"));
-    if (new Set(normalizedNames).size !== normalizedNames.length) {
-      return apiError("分组名称不能重复", 409);
-    }
-
-    for (const category of categories) {
-      const conflict = current.some((existing) => existing.id !== category.id
-        && existing.aliases.some((alias) => alias === category.name));
-      if (conflict) return apiError(`“${category.name}”与已有分组别名冲突`, 409);
+    const aliases = new Map(current.map(category => [category.id, category.aliases]));
+    const proposed = categories.map(category => ({ ...category, aliases: aliases.get(category.id) }));
+    for (const category of proposed) {
+      if (categoryNameTaken(proposed, category.name, category.id)) {
+        return apiError(`“${category.name}”与其他分组或保留名称冲突`, 409);
+      }
     }
 
     const now = new Date().toISOString();

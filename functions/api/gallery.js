@@ -8,7 +8,7 @@ import {
   readPublicGalleryCache,
   storePublicGalleryCache,
 } from "../_lib/db.js";
-import { findCategoryInList, listCategories } from "../_lib/categories.js";
+import { listCategories } from "../_lib/categories.js";
 import { apiError, json } from "../_lib/http.js";
 import { galleryPage } from "../_lib/gallery-page.js";
 
@@ -49,9 +49,9 @@ export async function onRequestGet(context) {
       recentLimit,
     });
     const heroRow = heroImageId ? rows.find((row) => row.id === heroImageId
-      && findCategoryInList(visibleCategories, row.category)) : null;
+      && visibleCategories.some(category => category.id === row.category)) : null;
     if (heroRow) {
-      const category = findCategoryInList(allCategories, heroRow.category);
+      const category = visibleCategories.find(item => item.id === heroRow.category);
       gallery.heroImage = {
         ...publicItem(heroRow, new Date(), { category }),
         categoryName: category?.name || "未分组",

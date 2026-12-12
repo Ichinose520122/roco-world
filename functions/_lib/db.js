@@ -1,26 +1,36 @@
 import {
   DEFAULT_CATEGORIES,
-  findCategoryInList,
   listCategories,
 } from "./categories.js";
 
 const initialized = new WeakMap();
-const RUNTIME_SCHEMA_VERSION = "2026-10-friend-verification-v1";
+const RUNTIME_SCHEMA_VERSION = "2026-12-gallery-category-ids-v2";
 
+const OPTIONAL_IMAGE_COLUMNS = {
+  title: "TEXT NOT NULL DEFAULT ''",
+  comment: "TEXT NOT NULL DEFAULT ''",
+  tags_json: "TEXT NOT NULL DEFAULT '[]'",
+  content_type: "TEXT NOT NULL DEFAULT 'image/webp'",
+  size: "INTEGER NOT NULL DEFAULT 0",
+  is_pinned: "INTEGER NOT NULL DEFAULT 0",
+  pinned_until: "TEXT",
+  is_featured: "INTEGER NOT NULL DEFAULT 0",
+  featured_until: "TEXT",
+};
 const TABLE_SQL = `CREATE TABLE IF NOT EXISTS gallery_items (
   id TEXT PRIMARY KEY,
   object_key TEXT NOT NULL UNIQUE,
   category TEXT NOT NULL,
-  title TEXT NOT NULL DEFAULT '',
-  comment TEXT NOT NULL DEFAULT '',
+  title ${OPTIONAL_IMAGE_COLUMNS.title},
+  comment ${OPTIONAL_IMAGE_COLUMNS.comment},
   shot_at TEXT NOT NULL,
-  tags_json TEXT NOT NULL DEFAULT '[]',
-  content_type TEXT NOT NULL DEFAULT 'image/webp',
-  size INTEGER NOT NULL DEFAULT 0,
-  is_pinned INTEGER NOT NULL DEFAULT 0,
-  pinned_until TEXT,
-  is_featured INTEGER NOT NULL DEFAULT 0,
-  featured_until TEXT,
+  tags_json ${OPTIONAL_IMAGE_COLUMNS.tags_json},
+  content_type ${OPTIONAL_IMAGE_COLUMNS.content_type},
+  size ${OPTIONAL_IMAGE_COLUMNS.size},
+  is_pinned ${OPTIONAL_IMAGE_COLUMNS.is_pinned},
+  pinned_until ${OPTIONAL_IMAGE_COLUMNS.pinned_until},
+  is_featured ${OPTIONAL_IMAGE_COLUMNS.is_featured},
+  featured_until ${OPTIONAL_IMAGE_COLUMNS.featured_until},
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 )`;
@@ -112,11 +122,43 @@ async function schemaIsCurrent(db) {
   }
 }
 
-async function initializeSchema(db) {
-  if (await schemaIsCurrent(db)) return;
+async function normalizeStoredCategories(db, categories) {
+  // Never move an existing ID, even if another category uses it as a display name.
+  const ids = new Set(categories.map(category => category.id));
+  const owners = new Map();
+  for (const category of categories) {
+    const original = DEFAULT_CATEGORIES.find(item => item.id === category.id);
+    const labels = [category.name, ...category.aliases, original?.name, ...(original?.aliases || [])];
+    for (const label of labels) {
+      if (!label || ids.has(label)) continue;
+      const ambiguous = owners.has(label) && owners.get(label) !== category.id;
+      owners.set(label, ambiguous ? null : category.id);
+    }
+  }
+  const updates = [];
+  for (const [label, id] of owners) {
+    if (id) updates.push(db.prepare("UPDATE gallery_items SET category = ?1 WHERE category = ?2").bind(id, label));
+  }
+  if (updates.length) {
+    const results = await db.batch(updates);
+    if (results.some(result => result.meta.changes > 0)) await deletePrivateGallerySnapshotStatement(db).run();
+  }
+}
 
+async function initializeSchema(db, forceMigration) {
+  if (!forceMigration && await schemaIsCurrent(db)) return;
+
+  await db.prepare(TABLE_SQL).run();
+  const columns = new Set((await db.prepare("PRAGMA table_info(gallery_items)").all()).results.map(row => row.name));
+  for (const name of ["id", "object_key", "category", "shot_at", "created_at", "updated_at"]) {
+    if (!columns.has(name)) throw new Error(`gallery_items 缺少必要字段 ${name}`);
+  }
+  const additions = Object.entries(OPTIONAL_IMAGE_COLUMNS)
+    .filter(([name]) => !columns.has(name))
+    .map(([name, type]) => db.prepare(`ALTER TABLE gallery_items ADD COLUMN ${name} ${type}`));
   await db.batch([
-    db.prepare(TABLE_SQL),
+    ...additions,
+    db.prepare("CREATE INDEX IF NOT EXISTS gallery_items_recent_idx ON gallery_items(created_at DESC, id DESC)"),
     db.prepare(CATEGORIES_TABLE_SQL),
     db.prepare(CATEGORY_INDEX_SQL),
     db.prepare(CATEGORY_ORDER_INDEX_SQL),
@@ -144,29 +186,23 @@ async function initializeSchema(db) {
     ]);
   }
 
-  const now = new Date().toISOString();
-  await db.batch(DEFAULT_CATEGORIES.map((category, index) => db.prepare(
-    `INSERT OR IGNORE INTO gallery_categories
-      (id, name, aliases_json, sort_order, is_visible, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)`,
-  ).bind(
-    category.id,
-    category.name,
-    JSON.stringify(category.aliases),
-    (index + 1) * 10,
-    now,
-    now,
-  )));
-
-  await db.batch(DEFAULT_CATEGORIES.map((category) => {
-    const legacyValues = [category.name, ...category.aliases];
-    const placeholders = legacyValues.map((_, index) => `?${index + 2}`).join(", ");
-    return db.prepare(
-      `UPDATE gallery_items
-       SET category = ?1
-       WHERE category <> ?1 AND category IN (${placeholders})`,
-    ).bind(category.id, ...legacyValues);
-  }));
+  // Only seed an empty gallery. Upgrading must not restore groups deleted by the owner.
+  if (!await db.prepare("SELECT 1 FROM gallery_categories LIMIT 1").first()) {
+    const now = new Date().toISOString();
+    await db.batch(DEFAULT_CATEGORIES.map((category, index) => db.prepare(
+      `INSERT OR IGNORE INTO gallery_categories
+        (id, name, aliases_json, sort_order, is_visible, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)`,
+    ).bind(
+      category.id,
+      category.name,
+      JSON.stringify(category.aliases),
+      (index + 1) * 10,
+      now,
+      now,
+    )));
+  }
+  await normalizeStoredCategories(db, await listCategories(db));
 
   const versionedAt = new Date().toISOString();
   await db.prepare(
@@ -176,10 +212,10 @@ async function initializeSchema(db) {
   ).bind(RUNTIME_SCHEMA_VERSION, versionedAt).run();
 }
 
-export async function ensureSchema(db) {
+export async function ensureSchema(db, { forceMigration = false } = {}) {
   if (!db) throw new Error("数据库尚未初始化，请检查 VPS 的 DB_PATH 与 data 目录权限。");
-  if (!initialized.has(db)) {
-    const initialization = initializeSchema(db).catch((error) => {
+  if (forceMigration || !initialized.has(db)) {
+    const initialization = initializeSchema(db, forceMigration).catch((error) => {
       initialized.delete(db);
       throw error;
     });
@@ -239,7 +275,7 @@ export function publicItem(row, now = new Date(), options = {}) {
 }
 
 export function adminItem(row, categories, now = new Date()) {
-  const category = findCategoryInList(categories, row.category);
+  const category = categories.find(item => item.id === row.category);
   return {
     ...publicItem(row, now),
     categoryId: category?.id || row.category,
@@ -382,7 +418,7 @@ export async function writePrivateGallerySnapshot(env) {
       visible,
     })),
     images: rows.map((row) => {
-      const category = findCategoryInList(categories, row.category);
+      const category = categories.find(item => item.id === row.category);
       return {
         id: row.id,
         objectKey: row.object_key,
@@ -465,7 +501,7 @@ export function buildPublicGallery(rows, categories, options = {}) {
   const visibleEntries = [];
 
   rows.forEach((row) => {
-    const category = findCategoryInList(categories, row.category);
+    const category = categories.find(item => item.id === row.category);
     if (!category) return;
     const item = publicItem(row, now, {
       category,

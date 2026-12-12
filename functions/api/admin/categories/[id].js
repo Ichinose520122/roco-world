@@ -1,4 +1,4 @@
-import { findCategory } from "../../../_lib/categories.js";
+import { categoryNameTaken, listCategories } from "../../../_lib/categories.js";
 import { ensureSchema, invalidateGalleryDerivedData } from "../../../_lib/db.js";
 import { apiError, cleanText, json, requireSameOrigin } from "../../../_lib/http.js";
 
@@ -19,8 +19,9 @@ export async function onRequestPatch(context) {
     const visible = body.visible === undefined ? Boolean(current.is_visible) : Boolean(body.visible);
     if (!name) return apiError("分组名称不能为空");
 
-    const duplicate = await findCategory(context.env.DB, name);
-    if (duplicate && duplicate.id !== id) return apiError("分组名称已经存在", 409);
+    if (categoryNameTaken(await listCategories(context.env.DB), name, id)) {
+      return apiError("分组名称已存在或与保留名称冲突", 409);
+    }
 
     const now = new Date().toISOString();
     await context.env.DB.prepare(

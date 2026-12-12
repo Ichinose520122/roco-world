@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#fff7f1" />
     <title>一ノ瀬林檎的小洛克冒险之旅</title>
     <link rel="stylesheet" href="./style.css?v=20261019-friend-verification" />
-    <script src="./app.js?v=20261212-pagination" defer></script>
+    <script src="./app.js?v=20261212-incremental" defer></script>
   </head>
   <body>
     <header class="app-header">
@@ -80,6 +80,12 @@
             <span id="sort-badge">时间倒序</span>
           </div>
 
+          <div class="gallery-more" id="retry-gallery" hidden>
+            <button type="button">重新加载</button>
+          </div>
+          <div class="gallery-more" id="gallery-previous" hidden>
+            <button id="load-previous" type="button">加载上一页</button>
+          </div>
           <div class="gallery-grid" id="gallery-grid" aria-busy="true">
             <article class="skeleton-card"><div></div><span></span></article>
             <article class="skeleton-card"><div></div><span></span></article>

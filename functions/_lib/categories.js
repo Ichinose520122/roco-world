@@ -50,11 +50,17 @@ export async function listCategories(db, { visibleOnly = false, withCounts = fal
 
 export function findCategoryInList(categories, value) {
   const target = String(value || "").trim();
-  return categories.find(
-    (category) => category.id === target
-      || category.name === target
-      || category.aliases.includes(target),
-  ) || null;
+  const exact = categories.find(category => category.id === target);
+  if (exact) return exact;
+  const matches = categories.filter(category => category.name === target || category.aliases.includes(target));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function categoryNameTaken(categories, name, ownId) {
+  const key = name.toLocaleLowerCase("zh-CN");
+  if (["recent-updates", "uncategorized", "最近更新", "未分组"].includes(key)) return true;
+  return categories.some(category => category.id !== ownId
+    && [category.id, category.name, ...category.aliases].some(value => value.toLocaleLowerCase("zh-CN") === key));
 }
 
 export async function findCategory(db, value) {

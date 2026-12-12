@@ -90,11 +90,25 @@ INSERT INTO gallery_items (
     writeFileSync(exportPath, "INVALID SQL;");
     const invalidImport = runScript("scripts/import-d1.js", [exportPath, "--force"], env);
     assert.notEqual(invalidImport.status, 0);
+    for (const dump of [
+      "CREATE TABLE unrelated (id TEXT);",
+      "CREATE TABLE gallery_items(id TEXT, object_key TEXT, category TEXT, shot_at TEXT);",
+      "CREATE TABLE gallery_items(id TEXT PRIMARY KEY, object_key TEXT, category TEXT, shot_at TEXT, created_at TEXT, updated_at TEXT);",
+      migrations + "ALTER TABLE gallery_categories RENAME COLUMN aliases_json TO missing_aliases;",
+    ]) {
+      writeFileSync(exportPath, dump);
+      const rejected = runScript("scripts/import-d1.js", [exportPath, "--force"], env);
+      assert.notEqual(rejected.status, 0, rejected.stdout);
+      assert.ok(!readdirSync(root).some(name => name.includes(".import-") || name.includes(".before-import-")));
+    }
     const preserved = new DatabaseSync(databasePath);
     assert.equal(preserved.prepare("SELECT COUNT(*) AS count FROM gallery_items").get().count, 1);
     preserved.close();
 
-    writeFileSync(exportPath, migrations);
+    // A valid old gallery may have no optional metadata, indexes or settings.
+    writeFileSync(exportPath, `CREATE TABLE gallery_items (
+      id TEXT PRIMARY KEY, object_key TEXT UNIQUE, category TEXT, shot_at TEXT, created_at TEXT, updated_at TEXT
+    );`);
     const replacement = runScript("scripts/import-d1.js", [exportPath, "--force"], env);
     assert.equal(replacement.status, 0, replacement.stderr);
     const savedPath = readdirSync(root).find((name) => name.startsWith("gallery.sqlite.before-import-"));
@@ -103,8 +117,11 @@ INSERT INTO gallery_items (
     saved.close();
     const replaced = new DatabaseSync(databasePath);
     assert.equal(replaced.prepare("SELECT COUNT(*) AS count FROM gallery_items").get().count, 0);
+    assert.ok(replaced.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'gallery_items_recent_idx'").get());
     replaced.exec(`INSERT INTO gallery_items (id, object_key, category, shot_at, created_at, updated_at)
       VALUES ('missing', 'missing.png', 'lovely-ringo', '', '', '')`);
+    const upgraded = replaced.prepare("SELECT is_pinned, is_featured, tags_json FROM gallery_items").get();
+    assert.deepEqual({ ...upgraded }, { is_pinned: 0, is_featured: 0, tags_json: "[]" });
     replaced.close();
     const incomplete = runScript("scripts/backup.js", [], env);
     assert.notEqual(incomplete.status, 0);

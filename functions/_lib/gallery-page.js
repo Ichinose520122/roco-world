@@ -1,18 +1,17 @@
 import { findCategoryInList, listCategories } from "./categories.js";
 import { adminItem, getSettings, listPublicCommentSummaries, publicItem } from "./db.js";
 
-const CATEGORY_JOIN = `JOIN gallery_categories c ON i.category = c.id OR i.category = c.name
-  OR i.category IN (SELECT value FROM json_each(c.aliases_json))`;
-
 export async function galleryPage(db, params, { admin = false } = {}) {
-  const categories = await listCategories(db, { visibleOnly: !admin, withCounts: true });
+  const itemsOnly = !admin && params.get("view") === "items";
+  const categories = await listCategories(db, { visibleOnly: !admin, withCounts: !itemsOnly });
   const settings = await getSettings(db, ["hero_image_id", "hero_mode", "recent_limit"]);
   const recentLimit = [30, 50, 100].includes(Number(settings.recent_limit)) ? Number(settings.recent_limit) : 30;
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Shanghai" });
-  const source = `SELECT i.*, c.name AS category_name, c.id AS category_id,
+  const source = `SELECT i.*, COALESCE(c.name, '未分组') AS category_name, c.id AS category_id,
     (i.is_pinned = 1 AND (i.pinned_until IS NULL OR i.pinned_until > ?1)) AS pinned_active,
     (i.is_featured = 1 AND (i.featured_until IS NULL OR i.featured_until > ?1)) AS featured_active
-    FROM gallery_items i ${CATEGORY_JOIN} ${admin ? "" : "WHERE c.is_visible = 1"}`;
+    FROM gallery_items i ${admin ? "LEFT JOIN" : "JOIN"} gallery_categories c ON i.category = c.id
+    ${admin ? "" : "WHERE c.is_visible = 1"}`;
   let categoryId = params.get("category") || (admin ? "" : "recent-updates");
   const photoId = admin ? "" : params.get("photo");
   if (photoId) {
@@ -24,8 +23,11 @@ export async function galleryPage(db, params, { admin = false } = {}) {
     ${recent ? `ORDER BY created_at DESC, id DESC LIMIT ${recentLimit}` : ""})`;
   const values = [now];
   const where = [];
-  if (categoryId && !recent) {
-    values.push(findCategoryInList(categories, categoryId)?.id || categoryId);
+  if (admin && categoryId === "uncategorized") {
+    where.push("category_id IS NULL");
+  } else if (categoryId && !recent) {
+    categoryId = findCategoryInList(categories, categoryId)?.id || categoryId;
+    values.push(categoryId);
     where.push(`category_id = ?${values.length}`);
   }
   const filter = params.get("state");
@@ -59,6 +61,8 @@ export async function galleryPage(db, params, { admin = false } = {}) {
     category: findCategoryInList(categories, row.category_id),
     commentInfo: summaries.get(row.id) || { count: 0, items: [] },
   }));
+  const pagination = { page, pageSize, pageCount, total: count.total, hasMore: page < pageCount };
+  if (itemsOnly) return { images, pagination, activeCategory: categoryId };
   const totals = await db.prepare(`${cte} SELECT COUNT(*) AS total, SUM(pinned_active) AS pinned, SUM(featured_active) AS featured FROM visible`).bind(now).first();
   const result = {
     images,
@@ -66,9 +70,11 @@ export async function galleryPage(db, params, { admin = false } = {}) {
     settings,
     recentLimit,
     totals,
-    pagination: { page, pageSize, pageCount, total: count.total, hasMore: page < pageCount },
+    pagination,
   };
-  if (!admin) {
+  if (admin) {
+    result.uncategorizedCount = totals.total - categories.reduce((sum, category) => sum + category.imageCount, 0);
+  } else {
     const heroMode = ["manual", "featured", "all"].includes(settings.hero_mode) ? settings.hero_mode : "manual";
     const heroPredicate = heroMode === "manual" ? "id = ?2" : heroMode === "featured" ? "featured_active = 1" : "1 = 1";
     const heroValues = heroMode === "manual" ? [now, settings.hero_image_id || ""] : [now];

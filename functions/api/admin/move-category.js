@@ -18,15 +18,13 @@ export async function onRequestPost(context) {
     if (!fromCategory || !toCategory) return apiError("来源组或目标组无效");
     if (fromCategory === toCategory) return apiError("来源组和目标组不能相同");
 
-    const acceptedSources = [fromCategory, fromDefinition.name, ...fromDefinition.aliases];
-    const placeholders = acceptedSources.map((_, index) => `?${index + 3}`).join(", ");
     const now = new Date().toISOString();
     const result = await context.env.DB.prepare(
       `UPDATE gallery_items
        SET category = ?1, updated_at = ?2
-       WHERE category IN (${placeholders})`,
+       WHERE category = ?3`,
     )
-      .bind(toCategory, now, ...acceptedSources)
+      .bind(toCategory, now, fromCategory)
       .run();
 
     const moved = Number(result.meta?.changes || 0);

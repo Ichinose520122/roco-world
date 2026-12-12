@@ -136,7 +136,7 @@ async function loadGallery() {
     const availableIds = new Set(state.images.map((image) => image.id));
     state.selectedIds = new Set([...state.selectedIds].filter((id) => availableIds.has(id)));
     elements.adminEmail.textContent = data.admin || "";
-    populateCategories();
+    populateCategories(data.uncategorizedCount);
     renderAdminSignals();
     render();
     if (elements.categoryDialog.open) startCategoryDraft();
@@ -149,7 +149,7 @@ async function loadGallery() {
   }
 }
 
-function populateCategories() {
+function populateCategories(uncategorizedCount = 0) {
   const selects = [
     elements.category,
     elements.uploadForm.elements.category,
@@ -167,10 +167,13 @@ function populateCategories() {
       const label = category.visible ? category.name : `${category.name}（已隐藏）`;
       select.add(new Option(label, category.id));
     });
+    if (select === elements.category && (uncategorizedCount || state.category === "uncategorized")) {
+      select.add(new Option(`未分组（${uncategorizedCount}）`, "uncategorized"));
+    }
     select.value = current;
   });
 
-  if (state.category && !state.categories.some((category) => category.id === state.category)) {
+  if (state.category && state.category !== "uncategorized" && !state.categories.some((category) => category.id === state.category)) {
     state.category = "";
     elements.category.value = "";
   }

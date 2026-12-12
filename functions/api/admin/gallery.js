@@ -1,4 +1,4 @@
-import { findCategoryInList, listCategories } from "../../_lib/categories.js";
+import { listCategories } from "../../_lib/categories.js";
 import { adminItem, ensureSchema, getSettings, listRows } from "../../_lib/db.js";
 import { apiError, json } from "../../_lib/http.js";
 import { galleryPage } from "../../_lib/gallery-page.js";
@@ -36,7 +36,7 @@ export async function onRequestGet(context) {
     ]);
     const imageCounts = new Map(categories.map((category) => [category.id, 0]));
     rows.forEach((row) => {
-      const category = findCategoryInList(categories, row.category);
+      const category = categories.find(item => item.id === row.category);
       if (category) imageCounts.set(category.id, (imageCounts.get(category.id) || 0) + 1);
     });
     const categoriesWithCounts = categories.map((category) => ({

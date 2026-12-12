@@ -1,12 +1,15 @@
 "use strict";
 
 const CONFIG = Object.freeze({
-  galleryApi: "/api/gallery?page=1",
+  galleryApi: "/api/gallery",
   friendSessionApi: "/api/friend/session",
 });
-const GALLERY_BATCH_SIZE = 12;
 const ABOVE_FOLD_IMAGES = 6;
-let galleryRequest = 0;
+let galleryRequest = null;
+let failedRequest = null;
+let pendingCategory = "";
+let replacingGallery = false;
+let searchTimer = null;
 
 const state = {
   pagination: null,
@@ -19,12 +22,11 @@ const state = {
   visibleImages: [],
   lightboxIndex: 0,
   heroImage: null,
-  heroMode: "manual",
   friend: null,
   friendSessionExpiresAt: null,
   friendServiceAvailable: true,
   commentsByImage: new Map(),
-  renderLimit: GALLERY_BATCH_SIZE,
+  imageIds: new Set(),
 };
 
 const elements = {
@@ -40,6 +42,10 @@ const elements = {
   sortBadge: document.querySelector("#sort-badge"),
   sortSelect: document.querySelector("#sort-select"),
   searchInput: document.querySelector("#search-input"),
+  retry: document.querySelector("#retry-gallery"),
+  retryButton: document.querySelector("#retry-gallery button"),
+  galleryPrevious: document.querySelector("#gallery-previous"),
+  loadPrevious: document.querySelector("#load-previous"),
   galleryMore: document.querySelector("#gallery-more"),
   loadMore: document.querySelector("#load-more"),
   lightbox: document.querySelector("#lightbox"),
@@ -80,31 +86,8 @@ async function init() {
   bindControls();
   void loadFriendSession();
 
-  let data;
-  try {
-    data = await requestJson(CONFIG.galleryApi);
-  } catch (error) {
-    console.error(error);
-    showFatalError(error.message);
-    return;
-  }
-  state.pagination = data.pagination;
-  state.categories = normalizeGalleryData({ categories: data.categories.map(category => ({
-    ...category, images: category.id === data.activeCategory ? data.images : [],
-  })) });
-  if (!state.categories.length) {
-    showFatalError("图库中没有分类");
-    return;
-  }
-  state.heroMode = ["manual", "featured", "all"].includes(data.settings?.heroMode)
-    ? data.settings.heroMode
-    : "manual";
-  state.heroImage = normalizeHeroImage(data.heroImage);
-  state.activeCategoryId = state.categories[0].id;
-  renderHeroImage();
-  renderTabs();
-  renderGallery();
-  openLinkedPhoto();
+  const photo = new URL(location.href).searchParams.get("photo") || "";
+  await loadGalleryPage({ photo });
 }
 
 async function loadFriendSession() {
@@ -173,41 +156,31 @@ function renderHeroImage() {
   elements.headerCover.src = image.previewUrl;
 }
 
-function normalizeGalleryData(data) {
-  if (!data || !Array.isArray(data.categories)) return [];
-
-  return data.categories.map((category, categoryIndex) => ({
-    id: String(category.id || `category-${categoryIndex + 1}`),
-    name: String(category.name || "未命名分类"),
-    virtual: Boolean(category.virtual),
-    imageCount: Number(category.imageCount || 0),
-    images: Array.isArray(category.images)
-      ? category.images
-          .filter((image) => image && image.id)
-          .map((image) => ({
-            id: String(image.id),
-            time: String(image.time || "未知时间"),
-            tags: Array.isArray(image.tags) ? image.tags.map(String) : [],
-            title: image.title ? String(image.title) : "",
-            comment: image.comment ? String(image.comment) : "",
-            pinned: Boolean(image.pinned),
-            featured: Boolean(image.featured),
-            url: String(image.url || `/gallery/${encodeURIComponent(image.id)}`),
-            thumbnailUrl: String(
-              image.thumbnailUrl
-              || `/gallery/${encodeURIComponent(image.id)}?variant=thumbnail`,
-            ),
-            previewUrl: String(
-              image.previewUrl
-              || `/gallery/${encodeURIComponent(image.id)}?variant=preview`,
-            ),
-            categoryId: String(image.categoryId || category.id || `category-${categoryIndex + 1}`),
-            categoryName: String(image.categoryName || category.name || "未命名分类"),
-            friendCommentCount: Number(image.friendCommentCount || 0),
-            friendComments: normalizeComments(image.friendComments),
-          }))
-      : [],
-  }));
+function normalizeImages(images, category) {
+  return images
+    .filter((image) => image && image.id)
+    .map((image) => ({
+      id: String(image.id),
+      time: String(image.time || "未知时间"),
+      tags: Array.isArray(image.tags) ? image.tags.map(String) : [],
+      title: image.title ? String(image.title) : "",
+      comment: image.comment ? String(image.comment) : "",
+      pinned: Boolean(image.pinned),
+      featured: Boolean(image.featured),
+      url: String(image.url || `/gallery/${encodeURIComponent(image.id)}`),
+      thumbnailUrl: String(
+        image.thumbnailUrl
+        || `/gallery/${encodeURIComponent(image.id)}?variant=thumbnail`,
+      ),
+      previewUrl: String(
+        image.previewUrl
+        || `/gallery/${encodeURIComponent(image.id)}?variant=preview`,
+      ),
+      categoryId: String(image.categoryId || category.id),
+      categoryName: String(image.categoryName || category.name || "未命名分类"),
+      friendCommentCount: Number(image.friendCommentCount || 0),
+      friendComments: normalizeComments(image.friendComments),
+    }));
 }
 
 function normalizeComments(comments) {
@@ -281,11 +254,18 @@ function renderTabs() {
 }
 
 function selectCategory(categoryId) {
-  if (state.activeCategoryId === categoryId) return;
-  state.activeCategoryId = categoryId;
-  state.renderLimit = GALLERY_BATCH_SIZE;
-  renderTabs();
-  void loadGalleryPage();
+  if (state.activeCategoryId === categoryId && !state.loading && !failedRequest) return;
+  void applyFilters(categoryId);
+}
+
+function applyFilters(categoryId = pendingCategory || state.activeCategoryId) {
+  clearTimeout(searchTimer);
+  searchTimer = null;
+  return loadGalleryPage({
+    categoryId,
+    query: elements.searchInput.value,
+    sort: elements.sortSelect.value === "asc" ? "asc" : "desc",
+  });
 }
 
 function handleTabKeys(event) {
@@ -296,7 +276,7 @@ function handleTabKeys(event) {
   event.preventDefault();
 
   const ids = state.categories.map((category) => category.id);
-  const currentIndex = ids.indexOf(state.activeCategoryId);
+  const currentIndex = ids.indexOf(pendingCategory || state.activeCategoryId);
   let nextIndex = currentIndex;
   if (event.key === previousKey) nextIndex = (currentIndex - 1 + ids.length) % ids.length;
   if (event.key === nextKey) nextIndex = (currentIndex + 1) % ids.length;
@@ -306,84 +286,128 @@ function handleTabKeys(event) {
   document.querySelector(`#tab-${CSS.escape(ids[nextIndex])}`)?.focus();
 }
 
-function getVisibleImages() {
-  return state.categories.find(category => category.id === state.activeCategoryId)?.images || [];
-}
+async function loadGalleryPage(options = {}) {
+  const { mode = "replace", categoryId = state.activeCategoryId, photo = "",
+    query = state.query, sort = state.sortDirection } = options;
+  const initial = !state.pagination;
+  const page = mode === "append" ? state.pagination.page + 1
+    : mode === "prepend" ? state.firstPage - 1 : 1;
+  const params = new URLSearchParams({ page, category: categoryId, q: query, sort });
+  if (photo) params.set("photo", photo);
+  if (!initial) params.set("view", "items");
 
-async function loadGalleryPage(append = false, photo = "", prepend = false) {
-  const requestId = ++galleryRequest;
-  const categoryId = state.activeCategoryId;
+  galleryRequest?.abort();
+  const controller = new AbortController();
+  galleryRequest = controller;
+  pendingCategory = categoryId;
+  replacingGallery = mode === "replace";
+  failedRequest = null;
   state.loading = true;
   updateLoadMoreState();
   try {
-    let page = 1;
-    if (append) page = state.pagination.page + 1;
-    if (prepend) page = state.firstPage - 1;
-    const params = new URLSearchParams({
-      page, category: categoryId, q: state.query, sort: state.sortDirection,
-    });
-    if (photo) params.set("photo", photo);
-    const data = await requestJson(`/api/gallery?${params}`);
-    if (requestId !== galleryRequest) return;
-    const category = state.categories.find(item => item.id === data.activeCategory);
-    if (!category) return;
-    const images = normalizeGalleryData({ categories: [{ ...category, images: data.images }] })[0].images;
-    let combined = images;
-    if (append) combined = [...category.images, ...images];
-    if (prepend) combined = [...images, ...category.images];
-    category.images = [...new Map(combined.map(image => [image.id, image])).values()];
-    state.activeCategoryId = data.activeCategory;
-    if (!prepend) state.pagination = data.pagination;
-    if (!append) state.firstPage = data.pagination.page;
-    state.renderLimit = category.images.length;
-    renderTabs();
-    renderGallery();
+    const data = await requestJson(`${CONFIG.galleryApi}?${params}`, { signal: controller.signal });
+    if (controller.signal.aborted) return false;
+    const categories = initial ? data.categories : state.categories;
+    const category = categories.find(item => item.id === data.activeCategory);
+    if (!category || !data.pagination || !Array.isArray(data.images)) throw new Error("图库数据不完整");
+    const images = normalizeImages(data.images, category);
+    state.activeCategoryId = category.id;
+    if (initial) {
+      state.categories = categories;
+      state.heroImage = normalizeHeroImage(data.heroImage);
+      renderHeroImage();
+      renderTabs();
+    }
+    state.query = query;
+    state.sortDirection = sort;
+    elements.searchInput.value = query;
+    elements.sortSelect.value = sort;
+    if (mode !== "prepend") state.pagination = data.pagination;
+    if (mode !== "append") state.firstPage = data.pagination.page;
+    renderGallery(category, images, mode);
+    if (photo) {
+      const index = state.visibleImages.findIndex(image => image.id === photo);
+      if (index >= 0) openLightbox(index);
+    }
+    return true;
   } catch (error) {
-    if (requestId === galleryRequest) elements.summary.textContent = error.message;
+    if (controller.signal.aborted) return false;
+    failedRequest = options;
+    elements.searchInput.value = state.query;
+    elements.sortSelect.value = state.sortDirection;
+    elements.summary.textContent = `加载失败，${error.message}`;
+    if (initial) elements.grid.hidden = true;
+    if (elements.lightbox.open) elements.lightboxPosition.textContent = "加载失败，请再次翻页";
+    return false;
   } finally {
-    if (requestId === galleryRequest) { state.loading = false; updateLoadMoreState(); }
+    if (galleryRequest === controller) {
+      galleryRequest = null;
+      pendingCategory = "";
+      replacingGallery = false;
+      state.loading = false;
+      updateLoadMoreState();
+    }
   }
 }
 
-function renderGallery() {
-  const activeCategory = state.categories.find((category) => category.id === state.activeCategoryId);
-  if (!activeCategory) return;
-  elements.grid.setAttribute("aria-busy", "false");
-  state.visibleImages = getVisibleImages();
-  elements.grid.replaceChildren();
-  state.visibleImages
-    .slice(0, state.renderLimit)
-    .forEach((image, index) => elements.grid.append(createImageCard(image, index)));
-
-  const count = state.pagination?.total || 0;
+function renderGallery(category, images, mode) {
+  const grid = elements.grid;
+  const anchor = mode === "prepend" ? grid.firstElementChild : null;
+  const top = anchor?.getBoundingClientRect().top;
+  const fragment = document.createDocumentFragment();
+  if (mode === "replace") {
+    state.visibleImages = [];
+    state.imageIds.clear();
+    for (const button of elements.tabs.children) {
+      const selected = button.id === `tab-${category.id}`;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    }
+  }
+  const added = [];
+  for (const image of images) {
+    if (state.imageIds.has(image.id)) continue;
+    state.imageIds.add(image.id);
+    const index = mode === "prepend" ? added.length : state.visibleImages.length + added.length;
+    fragment.append(createImageCard(image, index));
+    added.push(image);
+  }
+  if (mode === "prepend") {
+    state.visibleImages.unshift(...added);
+    if (elements.lightbox.open) state.lightboxIndex += added.length;
+    grid.prepend(fragment);
+  } else {
+    state.visibleImages.push(...added);
+    if (mode === "replace") grid.replaceChildren(fragment);
+    else grid.append(fragment);
+  }
+  const count = state.pagination.total;
   const queryNote = state.query.trim() ? ` · 搜索“${state.query.trim()}”` : "";
-  elements.summary.textContent = `${activeCategory.name} · ${count} 张影像${queryNote}`;
+  elements.summary.textContent = `${category.name} · ${count} 张影像${queryNote}`;
   elements.sortBadge.textContent = state.sortDirection === "desc" ? "时间倒序" : "时间正序";
   elements.empty.hidden = count !== 0;
-  elements.grid.hidden = count === 0;
-  updateLoadMoreState();
+  grid.hidden = count === 0;
+  elements.galleryPrevious.hidden = state.firstPage <= 1;
+  if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
 }
 
 function updateLoadMoreState() {
-  const remaining = Math.max(0, state.visibleImages.length - state.renderLimit);
+  elements.grid.setAttribute("aria-busy", String(state.loading));
+  elements.retry.hidden = !failedRequest;
+  elements.loadPrevious.disabled = state.loading;
   elements.loadMore.disabled = state.loading;
-  elements.galleryMore.hidden = remaining === 0 && !state.pagination?.hasMore;
+  elements.galleryMore.hidden = !state.pagination?.hasMore;
   elements.loadMore.textContent = state.loading ? "正在加载…" : "继续加载";
 }
 
 function loadMoreImages() {
-  if (state.pagination?.hasMore && state.renderLimit >= state.visibleImages.length) {
-    if (!state.loading) void loadGalleryPage(true);
-    return;
-  }
-  const start = state.renderLimit;
-  if (start >= state.visibleImages.length) return;
-  state.renderLimit = Math.min(state.visibleImages.length, start + GALLERY_BATCH_SIZE);
-  state.visibleImages
-    .slice(start, state.renderLimit)
-    .forEach((image, offset) =>
-      elements.grid.append(createImageCard(image, start + offset)));
-  updateLoadMoreState();
+  if (!state.loading && !searchTimer && state.pagination?.hasMore) void loadGalleryPage({ mode: "append" });
+}
+
+function openImageById(id) {
+  if (replacingGallery || searchTimer) return;
+  const index = state.visibleImages.findIndex(image => image.id === id);
+  if (index >= 0) openLightbox(index);
 }
 
 function createImageCard(image, index) {
@@ -393,7 +417,7 @@ function createImageCard(image, index) {
   imageButton.type = "button";
   imageButton.className = "image-button";
   imageButton.setAttribute("aria-label", `查看大图：${image.title || formatTime(image.time)}`);
-  imageButton.addEventListener("click", () => openLightbox(index));
+  imageButton.addEventListener("click", () => openImageById(image.id));
 
   const picture = document.createElement("img");
   const aboveFold = index < ABOVE_FOLD_IMAGES;
@@ -451,13 +475,13 @@ function createImageCard(image, index) {
     body.append(tags);
   }
   if (image.friendCommentCount > 0) {
-    body.append(createCardComments(image, index));
+    body.append(createCardComments(image));
   }
   article.append(imageButton, body);
   return article;
 }
 
-function createCardComments(image, index) {
+function createCardComments(image) {
   const section = document.createElement("section");
   section.className = "card-friend-comments";
   image.friendComments.slice(0, 2).forEach((comment) => {
@@ -472,7 +496,7 @@ function createCardComments(image, index) {
   const open = document.createElement("button");
   open.type = "button";
   open.textContent = `查看 ${image.friendCommentCount} 条好友留言`;
-  open.addEventListener("click", () => openLightbox(index));
+  open.addEventListener("click", () => openImageById(image.id));
   section.append(open);
   return section;
 }
@@ -488,23 +512,23 @@ function bindControls() {
     const image = state.visibleImages[state.lightboxIndex];
     if (image) void loadComments(image, true);
   });
-  elements.sortSelect.addEventListener("change", (event) => {
-    state.sortDirection = event.target.value === "asc" ? "asc" : "desc";
-    void loadGalleryPage();
-  });
-  let searchTimer = null;
-  elements.searchInput.addEventListener("input", (event) => {
+  elements.sortSelect.addEventListener("change", () => void applyFilters());
+  elements.searchInput.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    const query = event.target.value;
-    searchTimer = setTimeout(() => {
-      state.query = query;
-      void loadGalleryPage();
-    }, 180);
+    const categoryId = pendingCategory || state.activeCategoryId;
+    galleryRequest?.abort();
+    searchTimer = setTimeout(() => void applyFilters(categoryId), 180);
+  });
+  elements.retryButton.addEventListener("click", () => {
+    if (failedRequest) void loadGalleryPage(failedRequest);
+  });
+  elements.loadPrevious.addEventListener("click", () => {
+    if (!state.loading && !searchTimer && state.firstPage > 1) void loadGalleryPage({ mode: "prepend" });
   });
   elements.loadMore.addEventListener("click", loadMoreImages);
   if ("IntersectionObserver" in window) {
     const loadMoreObserver = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) loadMoreImages();
+      if (!failedRequest && entries.some((entry) => entry.isIntersecting)) loadMoreImages();
     }, { rootMargin: "600px 0px" });
     loadMoreObserver.observe(elements.galleryMore);
   }
@@ -526,6 +550,7 @@ function bindControls() {
   elements.lightbox.addEventListener("close", () => {
     elements.lightboxImage.src = "";
     document.body.style.overflow = "";
+    elements.grid.children[state.lightboxIndex]?.scrollIntoView({ block: "nearest" });
   });
 
   let touchStartX = null;
@@ -557,12 +582,11 @@ async function moveLightbox(direction) {
   if (state.loading) return;
   let nextIndex = state.lightboxIndex + direction;
   if (nextIndex < 0 && state.firstPage > 1) {
-    const currentId = state.visibleImages[state.lightboxIndex].id;
-    await loadGalleryPage(false, "", true);
-    nextIndex = state.visibleImages.findIndex(image => image.id === currentId) - 1;
+    if (!await loadGalleryPage({ mode: "prepend" })) return;
+    nextIndex = state.lightboxIndex - 1;
   }
   if (nextIndex >= state.visibleImages.length && state.pagination?.hasMore && !state.loading) {
-    await loadGalleryPage(true);
+    if (!await loadGalleryPage({ mode: "append" })) return;
   }
   if (nextIndex < 0 || nextIndex >= state.visibleImages.length) return;
   state.lightboxIndex = nextIndex;
@@ -573,7 +597,8 @@ function updateLightbox() {
   const image = state.visibleImages[state.lightboxIndex];
   if (!image) return;
   elements.commentForm.reset();
-  elements.lightboxPosition.textContent = `${state.lightboxIndex + 1} / ${state.visibleImages.length}`;
+  const offset = (state.firstPage - 1) * state.pagination.pageSize;
+  elements.lightboxPosition.textContent = `${offset + state.lightboxIndex + 1} / ${state.pagination.total}`;
   elements.lightboxTitle.textContent = image.title || "冒险瞬间";
   elements.lightboxTime.textContent = formatTime(image.time);
   elements.lightboxCategory.textContent = image.categoryName;
@@ -775,10 +800,9 @@ async function submitComment(event) {
     state.commentsByImage.set(image.id, record);
     elements.commentForm.reset();
     syncImageCommentSummaries(image.id);
-    const activeImageId = image.id;
-    renderGallery();
-    state.lightboxIndex = Math.max(0, state.visibleImages.findIndex((item) => item.id === activeImageId));
-    renderComments(activeImageId);
+    const index = state.visibleImages.findIndex(item => item.id === image.id);
+    if (index >= 0) elements.grid.children[index].replaceWith(createImageCard(state.visibleImages[index], index));
+    renderComments(image.id);
     elements.commentsStatus.textContent = "留言已经发表啦。";
   } catch (error) {
     elements.commentsStatus.textContent = error.message;
@@ -795,48 +819,8 @@ async function submitComment(event) {
 function syncImageCommentSummaries(imageId) {
   const record = state.commentsByImage.get(imageId);
   if (!record) return;
-  state.categories.forEach((category) => {
-    category.images.forEach((image) => {
-      if (image.id !== imageId) return;
-      image.friendCommentCount = record.total;
-      image.friendComments = record.comments.slice(0, 2);
-    });
-  });
-}
-
-async function openLinkedPhoto() {
-  const imageId = new URL(location.href).searchParams.get("photo");
-  if (!imageId) return;
-  const category = state.categories.find((item) => !item.virtual
-    && item.images.some((image) => image.id === imageId))
-    || state.categories.find((item) => item.images.some((image) => image.id === imageId));
-  if (!category) {
-    try {
-      const data = await requestJson(`/api/gallery?page=1&photo=${encodeURIComponent(imageId)}`);
-      if (!data.images?.some(image => image.id === imageId)) return;
-      state.activeCategoryId = data.activeCategory;
-      await loadGalleryPage(false, imageId);
-      const index = state.visibleImages.findIndex(image => image.id === imageId);
-      if (index >= 0) openLightbox(index);
-    } catch (error) { console.error(error); }
-    return;
-  }
-  state.activeCategoryId = category.id;
-  state.renderLimit = GALLERY_BATCH_SIZE;
-  renderTabs();
-  renderGallery();
-  const index = state.visibleImages.findIndex((image) => image.id === imageId);
-  if (index >= state.renderLimit) {
-    state.renderLimit = Math.ceil((index + 1) / GALLERY_BATCH_SIZE) * GALLERY_BATCH_SIZE;
-    renderGallery();
-  }
-  if (index >= 0) openLightbox(index);
-}
-
-function showFatalError(message) {
-  elements.grid.hidden = true;
-  elements.empty.hidden = false;
-  elements.empty.querySelector("h3").textContent = "图库读取失败";
-  elements.empty.querySelector("p").textContent = message;
-  elements.summary.textContent = "无法连接图库服务";
+  const image = state.visibleImages.find(item => item.id === imageId);
+  if (!image) return;
+  image.friendCommentCount = record.total;
+  image.friendComments = record.comments.slice(0, 2);
 }

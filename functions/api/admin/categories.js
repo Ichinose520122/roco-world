@@ -1,4 +1,4 @@
-import { categoryFromRow, findCategory, listCategories } from "../../_lib/categories.js";
+import { categoryFromRow, categoryNameTaken, listCategories } from "../../_lib/categories.js";
 import { ensureSchema, invalidateGalleryDerivedData } from "../../_lib/db.js";
 import { apiError, cleanText, json, requireSameOrigin } from "../../_lib/http.js";
 
@@ -24,7 +24,7 @@ export async function onRequestPost(context) {
     const body = await context.request.json();
     const name = cleanText(body.name, 60);
     if (!name) return apiError("请输入分组名称");
-    if (await findCategory(context.env.DB, name)) return apiError("分组名称已经存在", 409);
+    if (categoryNameTaken(await listCategories(context.env.DB), name)) return apiError("分组名称已存在或与保留名称冲突", 409);
 
     const orderRow = await context.env.DB.prepare(
       "SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM gallery_categories",
