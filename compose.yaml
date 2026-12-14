@@ -28,7 +28,7 @@ services:
     cap_drop:
       - ALL
     networks:
-      roco:
+      proxy:
         aliases:
           - roco-world
     expose:
@@ -45,9 +45,9 @@ services:
       start_period: 10s
 
 networks:
-  roco:
+  proxy:
     external: true
-    name: ichinose-roco
+    name: ichinose-proxy
 
 volumes:
   gallery_data:

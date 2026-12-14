@@ -208,13 +208,13 @@ unset GHCR_TOKEN
 | [compose.yaml](compose.yaml)（默认） | 仅图库 | 同机部署博客，由 [ichinose-blog](https://github.com/Ichinose520122/ichinose-blog/tree/main#vps-部署) 的 Caddy 统一处理 HTTPS |
 | [compose.caddy.yaml](compose.caddy.yaml) | 图库和 Caddy | 图库独立部署，单独使用 TCP 80、443 和 UDP 443 |
 
-默认模式下，先在主机执行一次以下命令。图库通过 `roco-world:3000` 提供服务，仅图库和受信任的反向代理应加入该网络。
+默认模式下，图库与博客的 Caddy、其他可信网站共用 `ichinose-proxy`。图库的网络别名为 `roco-world`，代理目标为 `roco-world:3000`。同一网络中的容器可以互相访问，请将数据库等内部服务留在私有网络。博客的启动脚本会创建共享网络，也可以先在主机执行以下命令。
 
 ```bash
-docker network inspect ichinose-roco >/dev/null 2>&1 || docker network create ichinose-roco
+docker network inspect ichinose-proxy >/dev/null 2>&1 || docker network create ichinose-proxy
 ```
 
-在博客目录的 `.env` 中设置 `ROCO_DOMAIN=roco.example.com`，按需设置 `ROCO_MAX_REQUEST_SIZE=32MB`。从旧版迁移时，更新配置文件不会自动停止原有 Caddy。先备份并按[博客迁移步骤](https://github.com/Ichinose520122/ichinose-blog/blob/main/README.md#从图库自带的-caddy-迁移)切换，避免两个代理同时占用端口。
+在博客目录的 `.env` 中设置 `ROCO_DOMAIN=roco.example.com`，按需设置 `ROCO_MAX_REQUEST_SIZE=32MB`。已由博客代理、仍使用旧专用网络的部署，请按[合并图库网络](https://github.com/Ichinose520122/ichinose-blog/blob/main/README.md#合并图库网络)更新两个项目。若图库仍在运行自己的 Caddy，更新配置文件不会自动停止原有 Caddy。先备份并按[博客迁移步骤](https://github.com/Ichinose520122/ichinose-blog/blob/main/README.md#从图库自带的-caddy-迁移)切换，避免两个代理同时占用端口。
 
 若需保留原有独立部署，在图库 `.env` 中设置 `COMPOSE_FILE=compose.caddy.yaml`、`DOMAIN=roco.example.com` 和 `MAX_REQUEST_SIZE=32MB`，保留同目录的 `Caddyfile`。这样日常命令和备份工具都会使用带 Caddy 的配置。若显式传入 `-f`，请将下文的 `-f compose.yaml` 换为 `-f compose.caddy.yaml`。
 
