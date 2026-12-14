@@ -7,7 +7,7 @@
 - Node.js 24
 - SQLite
 - VPS 本地图片存储
-- Caddy 自动 HTTPS
+- 默认由 ichinose-blog 的 Caddy 提供 HTTPS，也可独立部署
 - Docker Compose
 - GitHub Actions + GitHub Container Registry（GHCR）
 - Sharp 上传时生成 WebP 缩略图和预览图
@@ -70,14 +70,14 @@ IMAGE_MAX_PIXELS=40000000
 
 ## 数据位置和安全边界
 
-Docker 部署默认使用四个持久卷：
+默认配置使用两个图库卷。独立启用 Caddy 时另外使用两个证书和配置卷。
 
 | 卷 | 容器路径 | 内容 |
 | --- | --- | --- |
 | `gallery_data` | `/app/data` | SQLite、原图、缩略图和预览图 |
 | `gallery_backups` | `/app/backups` | 应用生成的备份 |
-| `caddy_data` | `/data` | Caddy 证书和状态 |
-| `caddy_config` | `/config` | Caddy 运行配置 |
+| `caddy_data` | `/data` | 独立部署时的 Caddy 证书和状态 |
+| `caddy_config` | `/config` | 独立部署时的 Caddy 运行配置 |
 
 图片路径默认是 `/app/data/images`，数据库默认是 `/app/data/gallery.sqlite`。
 
@@ -199,6 +199,25 @@ unset GHCR_TOKEN
 
 ## 三、首次 Docker 部署
 
+### 选择部署方式
+
+两份 Compose 文件任选其一。两者保留相同的 `app` 服务名和图库数据卷。请在原项目目录操作，保留项目名和 `.env`。
+
+| 文件 | 服务 | 适用场景 |
+| --- | --- | --- |
+| [compose.yaml](compose.yaml)（默认） | 仅图库 | 同机部署博客，由 [ichinose-blog](https://github.com/Ichinose520122/ichinose-blog/tree/main#vps-部署) 的 Caddy 统一处理 HTTPS |
+| [compose.caddy.yaml](compose.caddy.yaml) | 图库和 Caddy | 图库独立部署，单独使用 TCP 80、443 和 UDP 443 |
+
+默认模式下，先在主机执行一次以下命令。图库通过 `roco-world:3000` 提供服务，仅图库和受信任的反向代理应加入该网络。
+
+```bash
+docker network inspect ichinose-roco >/dev/null 2>&1 || docker network create ichinose-roco
+```
+
+在博客目录的 `.env` 中设置 `ROCO_DOMAIN=roco.example.com`，按需设置 `ROCO_MAX_REQUEST_SIZE=32MB`。从旧版迁移时，更新配置文件不会自动停止原有 Caddy。先备份并按[博客迁移步骤](https://github.com/Ichinose520122/ichinose-blog/blob/main/README.md#从图库自带的-caddy-迁移)切换，避免两个代理同时占用端口。
+
+若需保留原有独立部署，在图库 `.env` 中设置 `COMPOSE_FILE=compose.caddy.yaml`、`DOMAIN=roco.example.com` 和 `MAX_REQUEST_SIZE=32MB`，保留同目录的 `Caddyfile`。这样日常命令和备份工具都会使用带 Caddy 的配置。若显式传入 `-f`，请将下文的 `-f compose.yaml` 换为 `-f compose.caddy.yaml`。
+
 ### 1. 获取部署文件
 
 ```bash
@@ -217,7 +236,6 @@ openssl rand -base64 48
 编辑 `.env`：
 
 ```dotenv
-DOMAIN=roco.example.com
 APP_IMAGE=ghcr.io/你的用户名/你的仓库名:latest
 
 ADMIN_USERNAME=admin
@@ -242,13 +260,13 @@ chmod 600 .env
 ### 2. 检查配置
 
 ```bash
-docker compose config
+docker compose config --quiet
 ```
 
 确认：
 
 - `APP_IMAGE` 指向自己的 GHCR 仓库。
-- `DOMAIN` 是正式域名。
+- 默认模式在博客中设置 `ROCO_DOMAIN`，独立模式在图库中设置 `DOMAIN`。
 - 没有把 Node 3000 端口映射到公网。
 - `gallery_data` 和 `gallery_backups` 都存在。
 
@@ -266,7 +284,6 @@ docker compose up -d --no-build
 ```bash
 docker compose ps
 docker compose logs --tail=100 app
-docker compose logs --tail=100 caddy
 curl -fsS https://你的域名/healthz
 ```
 
@@ -298,8 +315,8 @@ docker compose exec app npm run backup
 使用 `latest` 更新：
 
 ```bash
-docker compose pull app caddy
-docker compose up -d --no-build --remove-orphans
+docker compose pull app
+docker compose up -d --no-build app
 docker compose ps
 docker compose logs --tail=100 app
 curl -fsS https://你的域名/healthz
@@ -417,7 +434,7 @@ rsync -a --info=progress2 ./exported-backups/ backup-user@backup-host:/srv/roco-
 
 ### 恢复
 
-先停止应用并保留 Caddy：
+只停止图库应用，保留反向代理。
 
 ```bash
 docker compose stop app
@@ -592,11 +609,11 @@ docker compose ps
 # 应用日志
 docker compose logs -f --tail=200 app
 
-# Caddy 日志
+# Caddy 日志（默认模式在博客目录执行，独立模式在图库目录执行）
 docker compose logs -f --tail=200 caddy
 
-# Compose 最终配置
-docker compose config
+# 检查 Compose 配置
+docker compose config --quiet
 
 # 健康检查
 curl -fsS https://你的域名/healthz

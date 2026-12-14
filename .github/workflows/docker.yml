@@ -19,6 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate both Compose deployments
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          DOMAIN=roco.example.com docker compose -f compose.caddy.yaml config --quiet
       - name: Validate the backup tool
         run: |
           bash -n deploy/roco.sh
