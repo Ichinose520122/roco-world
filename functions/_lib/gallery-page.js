@@ -7,11 +7,19 @@ export async function galleryPage(db, params, { admin = false } = {}) {
   const settings = await getSettings(db, ["hero_image_id", "hero_mode", "recent_limit"]);
   const recentLimit = [30, 50, 100].includes(Number(settings.recent_limit)) ? Number(settings.recent_limit) : 30;
   const now = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Shanghai" });
-  const source = `SELECT i.*, COALESCE(c.name, '未分组') AS category_name, c.id AS category_id,
+  const duplicates = admin && params.get("state") === "duplicates";
+  const ranking = duplicates ? `
+    COUNT(*) OVER (PARTITION BY i.content_hash) AS copies,
+    ROW_NUMBER() OVER (PARTITION BY i.content_hash ORDER BY
+      CASE WHEN i.id = (SELECT value FROM gallery_settings WHERE key = 'hero_image_id') THEN 0 ELSE 1 END,
+      (SELECT COUNT(*) FROM photo_comments WHERE image_id = i.id) DESC,
+      i.created_at, i.id) AS copy_number,
+    (SELECT COUNT(*) FROM photo_comments WHERE image_id = i.id) AS comment_count,` : "";
+  const source = `SELECT i.*, ${ranking} COALESCE(c.name, '未分组') AS category_name, c.id AS category_id,
     (i.is_pinned = 1 AND (i.pinned_until IS NULL OR i.pinned_until > ?1)) AS pinned_active,
     (i.is_featured = 1 AND (i.featured_until IS NULL OR i.featured_until > ?1)) AS featured_active
     FROM gallery_items i ${admin ? "LEFT JOIN" : "JOIN"} gallery_categories c ON i.category = c.id
-    ${admin ? "" : "WHERE c.is_visible = 1"}`;
+    ${admin ? "" : "WHERE c.is_visible = 1 AND i.variant_state IS NULL"}`;
   let categoryId = params.get("category") || (admin ? "" : "recent-updates");
   const photoId = admin ? "" : params.get("photo");
   if (photoId) {
@@ -31,6 +39,8 @@ export async function galleryPage(db, params, { admin = false } = {}) {
     where.push(`category_id = ?${values.length}`);
   }
   const filter = params.get("state");
+  if (duplicates) where.push("content_hash IS NOT NULL AND copies > 1");
+  if (admin && filter === "failed") where.push("variant_state = 'failed'");
   if (filter === "pinned") where.push("pinned_active = 1");
   if (filter === "featured") where.push("featured_active = 1");
   const query = (params.get("q") || "").trim().toLowerCase().slice(0, 500);
@@ -42,13 +52,20 @@ export async function galleryPage(db, params, { admin = false } = {}) {
         WHERE image_id = items.id ORDER BY created_at DESC, id DESC LIMIT 2)
         WHERE instr(lower(author_name || ' ' || content), ${parameter}) > 0)`})`);
   }
+  if (admin && params.get("view") === "selection") {
+    if (duplicates) where.push("copy_number > 1 AND comment_count = 0 AND is_pinned = 0 AND is_featured = 0");
+    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = await db.prepare(`${cte} SELECT id FROM items ${clause} LIMIT 1001`).bind(...values).all();
+    return { ids: rows.results.map(row => row.id) };
+  }
   const predicate = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const count = await db.prepare(`${cte} SELECT COUNT(*) AS total FROM items ${predicate}`).bind(...values).first();
   const pageSize = Math.max(1, Math.min(admin ? 100 : 48, Math.floor(Number(params.get("limit")) || (admin ? 50 : 12))));
   const pageCount = Math.max(1, Math.ceil(count.total / pageSize));
   let page = Math.min(pageCount, Math.max(1, Math.floor(Number(params.get("page")) || 1)));
   const direction = params.get("sort") === "asc" ? "ASC" : "DESC";
-  const order = admin ? "shot_at DESC, id DESC" : `pinned_active DESC, featured_active DESC, shot_at ${direction}, id ${direction}`;
+  const order = duplicates ? "content_hash, copy_number"
+    : admin ? "shot_at DESC, id DESC" : `pinned_active DESC, featured_active DESC, shot_at ${direction}, id ${direction}`;
   if (photoId) {
     const position = await db.prepare(`${cte}, ranked AS (SELECT id, ROW_NUMBER() OVER (ORDER BY ${order}) AS position FROM items ${predicate})
       SELECT position FROM ranked WHERE id = ?${values.length + 1}`).bind(...values, photoId).first();
@@ -62,6 +79,12 @@ export async function galleryPage(db, params, { admin = false } = {}) {
     commentInfo: summaries.get(row.id) || { count: 0, items: [] },
   }));
   const pagination = { page, pageSize, pageCount, total: count.total, hasMore: page < pageCount };
+  if (duplicates) rows.forEach((row, index) => {
+    images[index].duplicate = {
+      group: row.content_hash.slice(0, 10), number: row.copy_number,
+      copies: row.copies, comments: row.comment_count,
+    };
+  });
   if (itemsOnly) return { images, pagination, activeCategory: categoryId };
   const totals = await db.prepare(`${cte} SELECT COUNT(*) AS total, SUM(pinned_active) AS pinned, SUM(featured_active) AS featured FROM visible`).bind(now).first();
   const result = {

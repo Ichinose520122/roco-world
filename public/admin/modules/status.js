@@ -67,7 +67,7 @@ function render(grid, data) {
   const { database, uploads, storage, disk, backup, time } = data;
   grid.replaceChildren(
     card("网站服务", "运行中", uptime(data.uptimeSeconds),
-      `进程内存 ${size(data.rssBytes)} · 上传任务 ${uploads.active} / ${uploads.limit}`),
+      `进程内存 ${size(data.rssBytes)} · 上传任务 ${uploads.active} / ${uploads.limit} · 转码上限 ${uploads.processing}`),
     card("SQLite 数据库", "可读取", size(database.bytes),
       `${database.categories} 个分组 · ${database.friends} 位好友 · ${database.comments} 条留言`),
     storageCard(storage), diskCard(disk), backupCard(backup, time),

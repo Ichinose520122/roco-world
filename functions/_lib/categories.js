@@ -37,7 +37,7 @@ export function categoryFromRow(row) {
 
 export async function listCategories(db, { visibleOnly = false, withCounts = false } = {}) {
   const countField = withCounts
-    ? ", (SELECT COUNT(*) FROM gallery_items i WHERE i.category = c.id) AS image_count"
+    ? `, (SELECT COUNT(*) FROM gallery_items i WHERE i.category = c.id${visibleOnly ? " AND i.variant_state IS NULL" : ""}) AS image_count`
     : "";
   const result = await db.prepare(
     `SELECT c.id, c.name, c.aliases_json, c.sort_order, c.is_visible${countField}

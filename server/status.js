@@ -5,11 +5,12 @@ import { IMAGE_PROCESSING, variantObjectKey } from "../functions/_lib/image-vari
 const SCAN_TTL = 60_000;
 
 async function inventory(db, bucket) {
-  const rows = db.raw.prepare("SELECT object_key FROM gallery_items").all();
+  const rows = db.raw.prepare("SELECT object_key, variant_state FROM gallery_items").all();
   const missing = { original: new Set(), thumbnail: new Set(), preview: new Set() };
   for (const row of rows) {
     const key = row.object_key.replaceAll("\\", "/");
     missing.original.add(key);
+    if (["processing", "queued"].includes(row.variant_state)) continue;
     missing.thumbnail.add(variantObjectKey(key, "thumbnail"));
     missing.preview.add(variantObjectKey(key, "preview"));
   }
@@ -76,7 +77,7 @@ export function createStatusReader({ db, bucket, dataDir, activeUploads }) {
     `).get();
     return {
       time: new Date().toISOString(), uptimeSeconds: Math.floor(process.uptime()), rssBytes: process.memoryUsage.rss(),
-      uploads: { active: activeUploads(), limit: IMAGE_PROCESSING.maxConcurrentJobs },
+      uploads: { active: activeUploads(), limit: IMAGE_PROCESSING.maxUploads, processing: IMAGE_PROCESSING.maxConcurrentJobs },
       database, driver: bucket.driver, storage, disk, backup,
     };
   };

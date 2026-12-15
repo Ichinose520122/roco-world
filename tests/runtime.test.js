@@ -115,7 +115,7 @@ test("uploads preserve committed files and reuse the same image after a refresh 
   try {
     const route = await createRouter();
     const env = { DB: db, GALLERY_BUCKET: bucket };
-    const png = await sharp({ create: { width: 24, height: 24, channels: 3, background: "white" } })
+    let png = await sharp({ create: { width: 24, height: 24, channels: 3, background: "white" } })
       .png().toBuffer();
     const upload = (id, { refreshSnapshot = true, minimalResponse = false } = {}) => {
       const body = new FormData();
@@ -164,6 +164,7 @@ test("uploads preserve committed files and reuse the same image after a refresh 
     assert.equal(JSON.parse((await db.prepare("SELECT payload FROM gallery_snapshots").first()).payload).images[0].id, id);
 
     const batchId = crypto.randomUUID();
+    png = await sharp(png).negate().png().toBuffer();
     const concurrent = await Promise.all([
       upload(batchId, { refreshSnapshot: false, minimalResponse: true }),
       upload(batchId, { refreshSnapshot: false, minimalResponse: true }),

@@ -4,7 +4,7 @@ import {
 } from "./categories.js";
 
 const initialized = new WeakMap();
-const RUNTIME_SCHEMA_VERSION = "2026-12-gallery-category-ids-v2";
+const RUNTIME_SCHEMA_VERSION = "2026-12-gallery-sha256-v1";
 
 const OPTIONAL_IMAGE_COLUMNS = {
   title: "TEXT NOT NULL DEFAULT ''",
@@ -12,6 +12,8 @@ const OPTIONAL_IMAGE_COLUMNS = {
   tags_json: "TEXT NOT NULL DEFAULT '[]'",
   content_type: "TEXT NOT NULL DEFAULT 'image/webp'",
   size: "INTEGER NOT NULL DEFAULT 0",
+  content_hash: "TEXT",
+  variant_state: "TEXT",
   is_pinned: "INTEGER NOT NULL DEFAULT 0",
   pinned_until: "TEXT",
   is_featured: "INTEGER NOT NULL DEFAULT 0",
@@ -27,6 +29,8 @@ const TABLE_SQL = `CREATE TABLE IF NOT EXISTS gallery_items (
   tags_json ${OPTIONAL_IMAGE_COLUMNS.tags_json},
   content_type ${OPTIONAL_IMAGE_COLUMNS.content_type},
   size ${OPTIONAL_IMAGE_COLUMNS.size},
+  content_hash ${OPTIONAL_IMAGE_COLUMNS.content_hash},
+  variant_state ${OPTIONAL_IMAGE_COLUMNS.variant_state},
   is_pinned ${OPTIONAL_IMAGE_COLUMNS.is_pinned},
   pinned_until ${OPTIONAL_IMAGE_COLUMNS.pinned_until},
   is_featured ${OPTIONAL_IMAGE_COLUMNS.is_featured},
@@ -158,6 +162,10 @@ async function initializeSchema(db, forceMigration) {
     .map(([name, type]) => db.prepare(`ALTER TABLE gallery_items ADD COLUMN ${name} ${type}`));
   await db.batch([
     ...additions,
+    db.prepare("CREATE INDEX IF NOT EXISTS gallery_hash_idx ON gallery_items(content_hash)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS gallery_queue_idx ON gallery_items(variant_state, created_at) WHERE variant_state IS NOT NULL"),
+    db.prepare("CREATE INDEX IF NOT EXISTS gallery_unhashed_size_idx ON gallery_items(size) WHERE content_hash IS NULL"),
+    db.prepare("CREATE INDEX IF NOT EXISTS gallery_time_idx ON gallery_items(shot_at)"),
     db.prepare("CREATE INDEX IF NOT EXISTS gallery_items_recent_idx ON gallery_items(created_at DESC, id DESC)"),
     db.prepare(CATEGORIES_TABLE_SQL),
     db.prepare(CATEGORY_INDEX_SQL),
@@ -287,12 +295,13 @@ export function adminItem(row, categories, now = new Date()) {
     featuredUntil: row.featured_until || null,
     contentType: row.content_type,
     size: Number(row.size || 0),
+    processing: row.variant_state || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
-export async function listRows(db, includeObjectKey = false) {
+export async function listRows(db, includeObjectKey = false, readyOnly = false) {
   const fields = [
     "id",
     "category",
@@ -302,6 +311,7 @@ export async function listRows(db, includeObjectKey = false) {
     "tags_json",
     "content_type",
     "size",
+    "variant_state",
     "is_pinned",
     "pinned_until",
     "is_featured",
@@ -311,7 +321,7 @@ export async function listRows(db, includeObjectKey = false) {
   ];
   if (includeObjectKey) fields.push("object_key");
   const result = await db
-    .prepare(`SELECT ${fields.join(", ")} FROM gallery_items ORDER BY shot_at DESC, id DESC`)
+    .prepare(`SELECT ${fields.join(", ")} FROM gallery_items ${readyOnly ? "WHERE variant_state IS NULL" : ""} ORDER BY shot_at DESC, id DESC`)
     .all();
   return result.results || [];
 }

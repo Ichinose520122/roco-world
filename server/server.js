@@ -1,11 +1,13 @@
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
+// Load .env before modules that initialize Sharp and the upload limits.
+import { config, publicConfigSummary } from "./config.js";
 import { authenticateBasic } from "./auth.js";
 import { createStatusReader } from "./status.js";
 import { installCache } from "./cache.js";
-import { config, publicConfigSummary } from "./config.js";
 import { D1Database } from "./db.js";
 import { createRouter } from "./routes.js";
+import { createVariantQueue } from "./variant-queue.js";
 import { MAX_ICON_BYTES } from "../functions/_lib/site-icon.js";
 import { serveStatic } from "./static.js";
 import { createGalleryStorage } from "./storage.js";
@@ -145,6 +147,8 @@ const env = {
 
 const { ensureSchema } = await import("../functions/_lib/db.js");
 await ensureSchema(db);
+env.queue = createVariantQueue(env);
+env.queue.wake();
 const router = await createRouter();
 
 async function handle(nodeRequest, nodeResponse) {
@@ -161,7 +165,11 @@ async function handle(nodeRequest, nodeResponse) {
     if (adminPath) response = authenticateBasic(new Request(metadata.url, { headers: metadata.headers }), config);
     if (!response && metadata.method === "POST"
       && (pathname === "/api/admin/upload" || isIconUpload(pathname, metadata.headers))) {
-      if (activeUploads >= IMAGE_PROCESSING.maxConcurrentJobs) {
+      const bytes = Number(metadata.headers.get("content-length"));
+      const small = pathname === "/api/admin/upload" && bytes > 0 && bytes <= IMAGE_PROCESSING.smallRequestBytes;
+      const limit = small ? IMAGE_PROCESSING.maxUploads
+        : Math.min(IMAGE_PROCESSING.maxUploads, IMAGE_PROCESSING.maxConcurrentJobs);
+      if (activeUploads >= limit) {
         response = Response.json({ ok: false, error: "图片处理繁忙，请稍后重试" }, {
           status: 503, headers: { "Retry-After": "2" },
         });
@@ -235,7 +243,8 @@ server.listen(config.port, config.host, () => {
 
 function shutdown(signal) {
   console.log(`${signal}: 正在安全关闭服务`);
-  server.close(() => {
+  server.close(async () => {
+    await env.queue.stop();
     db.close();
     process.exit(0);
   });

@@ -63,6 +63,7 @@ test("HTTP server protects admin and preserves friend sessions", async () => {
       ADMIN_PASSWORD: password,
       FRIEND_ID_SECRET: "test-only-friend-id-secret-with-32-characters",
       IMAGE_PROCESS_CONCURRENCY: "1",
+      UPLOAD_CONCURRENCY: "2",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -91,7 +92,8 @@ test("HTTP server protects admin and preserves friend sessions", async () => {
     assert.ok(summary.database.bytes > 0);
     assert.ok(summary.disk.totalBytes > 0);
     assert.equal(summary.backup, null);
-    assert.equal(summary.uploads.limit, 1);
+    assert.equal(summary.uploads.limit, 2);
+    assert.equal(summary.uploads.processing, 1);
     assert.ok(!JSON.stringify(summary).includes(root));
 
     const blockedUpload = await new Promise((resolveStatus, reject) => {

@@ -6,8 +6,84 @@ import { createCategories } from "./categories.js";
 const editor = createEditor(loadGallery);
 const categories = createCategories(loadGallery);
 let galleryRequest = 0;
+let anchor = null;
+let busy = false;
+const hint = "点选图片或勾选框可多选，按住 Shift 连选。翻页保留选择，更改筛选会清空。";
+
+function resetSelection() {
+  anchor = null;
+  state.selectedIds.clear();
+  renderSelectionState();
+}
+
+function galleryParams() {
+  return new URLSearchParams({
+    page: state.page, limit: 50, q: state.query, category: state.category, state: state.filterState,
+  });
+}
+
+function select(ids, checked) {
+  const next = new Set(state.selectedIds);
+  ids.forEach(id => checked ? next.add(id) : next.delete(id));
+  if (next.size > 1000) showToast("一次最多选择 1000 张，请缩小筛选范围", true);
+  else state.selectedIds = next;
+  renderSelectionState();
+}
+
+async function selectMatches() {
+  const params = galleryParams();
+  params.set("view", "selection");
+  setBusy(true);
+  try {
+    const { ids } = await request(`/api/admin/gallery?${params}`);
+    if (ids.length > 1000) return showToast("筛选结果超过 1000 张，请缩小范围", true);
+    resetSelection();
+    select(ids, true);
+    if (!ids.length) showToast("没有可自动选择的图片");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function setBusy(value) {
+  busy = value;
+  for (const el of [elements.list, document.querySelector(".filters"), document.querySelector(".bulk-bar")]) {
+    el.inert = value;
+  }
+  renderSelectionState();
+}
+
+async function scanDuplicates() {
+  setBusy(true);
+  let after = "";
+  let checked = 0;
+  let missing = 0;
+  elements.selectionNote.textContent = "正在检查原图…";
+  try {
+    do {
+      const result = await request("/api/admin/duplicates", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "scan", after }),
+      });
+      checked += result.checked;
+      missing += result.missing;
+      after = result.next;
+      elements.selectionNote.textContent = `已检查 ${checked} 张原图…`;
+    } while (after);
+    elements.selectionNote.textContent = (missing ? `${missing} 张原图无法读取，已跳过。` : "")
+      + "按全库原图内容分组。自动选择会排除每组建议保留的图片，以及有留言、置顶或精选的副本。";
+  } catch (error) {
+    elements.selectionNote.textContent = "扫描未完成，仅显示已核对的重复项。请重新选择查找重复图片。";
+    showToast(error.message, true);
+  } finally {
+    setBusy(false);
+  }
+}
 
 export function bindGallery() {
+  elements.selectionNote.textContent = hint;
   editor.bind();
   categories.bind();
   elements.previousPage.addEventListener("click", () => { state.page -= 1; void loadGallery(); });
@@ -15,46 +91,47 @@ export function bindGallery() {
   let filterTimer;
   elements.query.addEventListener("input", (event) => {
     state.query = event.target.value;
+    resetSelection();
+    elements.list.inert = document.querySelector(".bulk-bar").inert = true;
     state.page = 1;
     clearTimeout(filterTimer);
     filterTimer = setTimeout(loadGallery, 180);
   });
   elements.category.addEventListener("change", (event) => {
     state.category = event.target.value;
+    resetSelection();
     state.page = 1;
     void loadGallery();
   });
-  elements.filterState.addEventListener("change", (event) => {
+  elements.filterState.addEventListener("change", async (event) => {
+    clearTimeout(filterTimer);
     state.filterState = event.target.value;
+    resetSelection();
     state.page = 1;
+    if (state.filterState === "duplicates") await scanDuplicates();
+    else elements.selectionNote.textContent = hint;
     void loadGallery();
   });
+  elements.selectMatches.addEventListener("click", selectMatches);
   elements.selectVisible.addEventListener("change", () => {
-    const visibleIds = filteredImages().map((image) => image.id);
-    visibleIds.forEach((id) => {
-      if (elements.selectVisible.checked) state.selectedIds.add(id);
-      else state.selectedIds.delete(id);
-    });
-    render();
+    anchor = null;
+    select(state.images.map(image => image.id), elements.selectVisible.checked);
   });
   elements.bulkCategory.addEventListener("change", () => renderSelectionState());
   elements.bulkMove.addEventListener("click", () => runBulkAction("move"));
   elements.bulkButtons.forEach((button) => {
     button.addEventListener("click", () => runBulkAction(button.dataset.bulkAction));
   });
-  elements.clearSelection.addEventListener("click", () => {
-    state.selectedIds.clear();
-    render();
-  });
+  elements.clearSelection.addEventListener("click", resetSelection);
 }
 
 export async function loadGallery() {
   const requestId = ++galleryRequest;
   elements.list.setAttribute("aria-busy", "true");
+  elements.list.inert = true;
+  document.querySelector(".bulk-bar").inert = true;
   try {
-    const params = new URLSearchParams({
-      page: state.page, limit: 50, q: state.query, category: state.category, state: state.filterState,
-    });
+    const params = galleryParams();
     const data = await request(`/api/admin/gallery?${params}`);
     if (requestId !== galleryRequest) return;
     state.pagination = data.pagination;
@@ -72,8 +149,8 @@ export async function loadGallery() {
       : 30;
     state.unreadCommentCount = Number(data.stats?.unreadCommentCount || 0);
     state.activeFriendCount = Number(data.stats?.activeFriendCount || 0);
-    const availableIds = new Set(state.images.map((image) => image.id));
-    state.selectedIds = new Set([...state.selectedIds].filter((id) => availableIds.has(id)));
+    anchor = null;
+    state.uploadLimits = data.uploadLimits;
     elements.adminEmail.textContent = data.admin || "";
     populateCategories(data.uncategorizedCount);
     renderAdminSignals();
@@ -82,9 +159,15 @@ export async function loadGallery() {
   } catch (error) {
     if (requestId !== galleryRequest) return;
     showToast(error.message, true);
+    state.images = [];
+    elements.list.replaceChildren();
+    resetSelection();
     elements.summary.textContent = "后台数据读取失败";
   } finally {
-    if (requestId === galleryRequest) elements.list.setAttribute("aria-busy", "false");
+    if (requestId === galleryRequest) {
+      elements.list.setAttribute("aria-busy", "false");
+      elements.list.inert = document.querySelector(".bulk-bar").inert = busy;
+    }
   }
 }
 
@@ -147,10 +230,18 @@ function createRow(image) {
   checkbox.type = "checkbox";
   checkbox.checked = state.selectedIds.has(image.id);
   checkbox.setAttribute("aria-label", `选择：${image.title || image.categoryName}`);
-  checkbox.addEventListener("change", () => {
-    if (checkbox.checked) state.selectedIds.add(image.id);
-    else state.selectedIds.delete(image.id);
-    render();
+  const toggle = (checked, range) => {
+    const ids = state.images.map(item => item.id);
+    const from = ids.indexOf(anchor);
+    const to = ids.indexOf(image.id);
+    select(range && from >= 0 ? ids.slice(Math.min(from, to), Math.max(from, to) + 1) : [image.id], checked);
+    anchor = image.id;
+  };
+  checkbox.addEventListener("click", event => toggle(checkbox.checked, event.shiftKey));
+  row.addEventListener("click", event => {
+    if (!event.target.closest("button, label") && !window.getSelection()?.toString()) {
+      toggle(!checkbox.checked, event.shiftKey);
+    }
   });
   selection.append(checkbox);
 
@@ -158,7 +249,8 @@ function createRow(image) {
   picture.alt = image.title || image.categoryName;
   picture.loading = "lazy";
   picture.decoding = "async";
-  picture.src = image.thumbnailUrl || image.url;
+  if (["queued", "processing"].includes(image.processing)) picture.alt = "正在生成缩略图";
+  else picture.src = image.thumbnailUrl || image.url;
 
   const main = document.createElement("div");
   main.className = "row-main";
@@ -174,10 +266,17 @@ function createRow(image) {
   }
   const badges = document.createElement("div");
   badges.className = "badges";
+  if (image.processing) badges.append(makeBadge(({ queued: "等待转码", processing: "转码中", failed: "转码失败" })[image.processing]));
   if (image.pinnedEnabled) badges.append(makeBadge(image.pinned ? "置顶" : "置顶已到期"));
   if (image.featuredEnabled) badges.append(makeBadge(image.featured ? "精选" : "精选已到期"));
   if (state.heroMode === "manual" && state.heroImageId === image.id) {
     badges.append(makeBadge("固定标题图"));
+  }
+  if (image.duplicate) {
+    const { group, number, copies, comments } = image.duplicate;
+    badges.append(makeBadge(`组 ${group} · ${number}/${copies}`));
+    if (number === 1) badges.append(makeBadge("建议保留"));
+    if (comments) badges.append(makeBadge(`${comments} 条留言`));
   }
   (image.tags || []).forEach((tag) => badges.append(makeBadge(`# ${tag}`)));
   main.append(badges);
@@ -240,7 +339,15 @@ function renderSelectionState(visibleImages = filteredImages()) {
   const selectedCount = state.selectedIds.size;
   const visibleIds = visibleImages.map((image) => image.id);
   const visibleSelected = visibleIds.filter((id) => state.selectedIds.has(id)).length;
-  elements.selectedCount.textContent = `已选 ${selectedCount} 张`;
+  Array.from(elements.list.children).forEach((row, index) => {
+    const selected = state.selectedIds.has(visibleIds[index]);
+    row.classList.toggle("is-selected", selected);
+    row.querySelector("input").checked = selected;
+  });
+  elements.selectMatches.textContent = state.filterState === "duplicates" ? "选择可清理副本" : "全选筛选结果";
+  elements.selectMatches.disabled = !visibleIds.length;
+  const elsewhere = selectedCount - visibleSelected;
+  elements.selectedCount.textContent = `已选 ${selectedCount} 张` + (elsewhere ? `（其他页 ${elsewhere} 张）` : "");
   elements.selectVisible.checked = visibleIds.length > 0 && visibleSelected === visibleIds.length;
   elements.selectVisible.indeterminate = visibleSelected > 0 && visibleSelected < visibleIds.length;
   elements.selectVisible.disabled = visibleIds.length === 0;
@@ -267,13 +374,14 @@ async function runBulkAction(action) {
   }
 
   const categoryName = state.categories.find((item) => item.id === category)?.name || category;
+  if (busy) return;
+  if (action === "delete") return deleteSelected(ids);
   const description = action === "move"
     ? `把选中的 ${ids.length} 张图片移动到“${categoryName}”`
     : `对选中的 ${ids.length} 张图片执行“${BULK_LABELS[action]}”`;
   if (!confirm(`${description}吗？`)) return;
 
-  const controls = [elements.bulkMove, ...elements.bulkButtons, elements.clearSelection];
-  controls.forEach((control) => { control.disabled = true; });
+  setBusy(true);
   try {
     const result = await request("/api/admin/bulk", {
       method: "POST",
@@ -295,6 +403,35 @@ async function runBulkAction(action) {
       : `批量操作完成，共更新 ${result.changed} 张图片`, skipped > 0);
   } catch (error) {
     showToast(error.message, true);
-    renderSelectionState();
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function deleteSelected(ids) {
+  const duplicates = state.filterState === "duplicates";
+  const warning = duplicates ? "每组至少会保留一张。" : "";
+  if (!confirm(`确定永久删除所选的 ${ids.length} 张图片（含其他页）、文件及关联留言吗？${warning}此操作无法撤销。`)) return;
+  setBusy(true);
+  const note = elements.selectionNote.textContent;
+  let failed = 0;
+  let reason;
+  try {
+    for (const [index, id] of ids.entries()) {
+      elements.selectionNote.textContent = `正在删除 ${index + 1} / ${ids.length}`;
+      try {
+        await request(`/api/admin/gallery/${encodeURIComponent(id)}${duplicates ? "?duplicate=1" : ""}`, { method: "DELETE" });
+        state.selectedIds.delete(id);
+      } catch (error) {
+        reason = error.message;
+        failed++;
+      }
+    }
+    if (duplicates) state.selectedIds.clear();
+    await loadGallery();
+    showToast(`已删除 ${ids.length - failed} 张` + (failed ? `，${failed} 张未删除。${reason}` : ""), failed > 0);
+  } finally {
+    elements.selectionNote.textContent = note;
+    setBusy(false);
   }
 }

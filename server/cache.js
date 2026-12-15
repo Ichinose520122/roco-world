@@ -66,6 +66,12 @@ export class MemoryCache {
     return this.remove(cacheKey(input));
   }
 
+  clearGallery() {
+    for (const key of this.items.keys()) {
+      if (key.endsWith("/api/gallery")) this.remove(key);
+    }
+  }
+
   remove(key) {
     const item = this.items.get(key);
     if (!item) return false;

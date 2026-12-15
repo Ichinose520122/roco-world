@@ -35,6 +35,8 @@ export const elements = {
   category: document.querySelector("#filter-category"),
   filterState: document.querySelector("#filter-state"),
   selectVisible: document.querySelector("#select-visible"),
+  selectMatches: document.querySelector("#select-matches"),
+  selectionNote: document.querySelector("#selection-note"),
   selectedCount: document.querySelector("#selected-count"),
   bulkCategory: document.querySelector("#bulk-category"),
   bulkMove: document.querySelector("#bulk-move"),

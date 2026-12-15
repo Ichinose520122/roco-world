@@ -48,9 +48,9 @@ export async function onRequestPost(context) {
       if (!(body.icon instanceof File) || !body.icon.size) return apiError("请选择图标文件");
       if (body.icon.size > MAX_ICON_BYTES) return apiError("网站图标不能超过 5 MB", 413);
       try {
-        icon = await iconSettings(body.icon);
+        icon = await iconSettings(body.icon, body.crop === undefined ? undefined : JSON.parse(body.crop));
       } catch {
-        return apiError("请使用有效的静态 PNG、JPEG 或 WebP 图片，最多 2400 万像素");
+        return apiError("请检查裁剪范围并使用有效的静态 PNG、JPEG 或 WebP 图片，最多 2400 万像素");
       }
     } else if (body.resetIcon === "true") {
       icon = await iconSettings(null);

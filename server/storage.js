@@ -57,13 +57,13 @@ export class LocalGalleryBucket {
   async put(key, value, options = {}) {
     const path = this.pathFor(key);
     await mkdir(dirname(path), { recursive: true });
-    const buffer = Buffer.from(value);
+    const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
     await writeAtomic(path, buffer);
 
     const metadata = {
       contentType: String(options.httpMetadata?.contentType || "application/octet-stream"),
       customMetadata: options.customMetadata || {},
-      etag: `"${createHash("sha256").update(buffer).digest("hex")}"`,
+      etag: `"${options.sha256 || createHash("sha256").update(buffer).digest("hex")}"`,
       updatedAt: new Date().toISOString(),
     };
     await writeAtomic(this.metadataPath(path), JSON.stringify(metadata, null, 2));

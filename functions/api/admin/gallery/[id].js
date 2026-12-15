@@ -130,10 +130,15 @@ export async function onRequestDelete(context) {
       variantObjectKey(current.object_key, "thumbnail"),
       variantObjectKey(current.object_key, "preview"),
     ];
-    await context.env.DB.batch([
-      context.env.DB.prepare("DELETE FROM photo_comments WHERE image_id = ?1").bind(id),
-      context.env.DB.prepare("DELETE FROM gallery_items WHERE id = ?1").bind(id),
+    const duplicateOnly = new URL(context.request.url).searchParams.get("duplicate") === "1";
+    const guard = duplicateOnly ? `AND EXISTS (SELECT 1 FROM gallery_items other
+      WHERE other.content_hash = gallery_items.content_hash AND other.id <> gallery_items.id)` : "";
+    const [deleted] = await context.env.DB.batch([
+      context.env.DB.prepare(`DELETE FROM gallery_items WHERE id = ?1 ${guard}`).bind(id),
+      context.env.DB.prepare(`DELETE FROM photo_comments WHERE image_id = ?1
+        AND NOT EXISTS (SELECT 1 FROM gallery_items WHERE id = ?1)`).bind(id),
     ]);
+    if (!deleted.meta.changes) return apiError("该组已没有其他副本，已保留最后一张", 409);
     const heroSetting = await context.env.DB.prepare(
       "SELECT value FROM gallery_settings WHERE key = 'hero_image_id'",
     ).first();

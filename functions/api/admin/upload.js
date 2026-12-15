@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { findDuplicate, findHash } from "../../_lib/duplicates.js";
 import { listCategories, normalizeCategoryId } from "../../_lib/categories.js";
 import {
   adminItem,
@@ -17,8 +19,11 @@ import {
 } from "../../_lib/http.js";
 import {
   createImageVariants,
+  inspectOriginal,
   variantObjectKey,
 } from "../../_lib/image-variants.js";
+
+import { storeVariants } from "../../../server/variant-queue.js";
 
 const EXTENSIONS = Object.freeze({
   "image/webp": "webp",
@@ -57,6 +62,7 @@ export async function onRequestPost(context) {
     if (!file || typeof file.arrayBuffer !== "function") return apiError("请选择图片");
     const refreshSnapshot = form.get("refreshSnapshot") !== "false";
     const minimalResponse = form.get("minimalResponse") === "true";
+    const background = form.get("background") === "true" && Boolean(context.env.queue);
     const requestedId = form.get("uploadId");
     if (requestedId !== null && (typeof requestedId !== "string" || !UPLOAD_ID_PATTERN.test(requestedId))) {
       return apiError("上传请求 ID 格式无效");
@@ -77,6 +83,7 @@ export async function onRequestPost(context) {
       const existing = await db.prepare("SELECT * FROM gallery_items WHERE id = ?1").bind(id).first();
       if (existing) {
         const result = minimalResponse ? { id } : { image: adminItem(existing, await listCategories(db)) };
+        if (existing.variant_state) result.processing = existing.variant_state;
         const snapshotStatus = await refreshUploadSnapshot(context, refreshSnapshot);
         return json({ ok: true, ...result, ...snapshotStatus });
       }
@@ -97,33 +104,27 @@ export async function onRequestPost(context) {
 
     const objectKey = `gallery/${id}.${extension}`;
     const original = Buffer.from(await file.arrayBuffer());
-    const variants = await createImageVariants(original);
-    const thumbnailKey = variantObjectKey(objectKey, "thumbnail");
-    const previewKey = variantObjectKey(objectKey, "preview");
+    const hash = createHash("sha256").update(original).digest("hex");
+    const duplicateResponse = async (existing) => {
+      const result = minimalResponse ? { id: existing.id } : { image: adminItem(existing, await listCategories(db)) };
+      return json({ ok: true, duplicate: true, ...result });
+    };
+    const existing = await findDuplicate(context.env, hash, file.size);
+    if (existing) return await duplicateResponse(existing);
 
+    try {
+      await inspectOriginal(original);
+    } catch {
+      return apiError("无法读取图片，请检查格式和像素上限");
+    }
     storedKeys.push(objectKey);
     await bucket.put(objectKey, original, {
-      httpMetadata: { contentType },
-      customMetadata: { galleryId: id, managedBy: "gallery-admin" },
+      sha256: hash, httpMetadata: { contentType }, customMetadata: { galleryId: id, managedBy: "gallery-admin" },
     });
-    storedKeys.push(thumbnailKey);
-    await bucket.put(thumbnailKey, variants.thumbnail.buffer, {
-      httpMetadata: { contentType: "image/webp" },
-      customMetadata: {
-        galleryId: id,
-        managedBy: "gallery-admin",
-        variant: "thumbnail",
-      },
-    });
-    storedKeys.push(previewKey);
-    await bucket.put(previewKey, variants.preview.buffer, {
-      httpMetadata: { contentType: "image/webp" },
-      customMetadata: {
-        galleryId: id,
-        managedBy: "gallery-admin",
-        variant: "preview",
-      },
-    });
+    if (!background) {
+      storedKeys.push(variantObjectKey(objectKey, "thumbnail"), variantObjectKey(objectKey, "preview"));
+      await storeVariants(bucket, id, objectKey, await createImageVariants(original));
+    }
     const now = new Date().toISOString();
     const row = {
       id,
@@ -146,8 +147,9 @@ export async function onRequestPost(context) {
       `INSERT INTO gallery_items (
         id, object_key, category, title, comment, shot_at, tags_json,
         content_type, size, is_pinned, pinned_until, is_featured, featured_until,
-        created_at, updated_at
-      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
+        created_at, updated_at, content_hash, variant_state
+      ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
+        WHERE NOT EXISTS (SELECT 1 FROM gallery_items WHERE content_hash = ?16)`,
     )
       .bind(
         row.id,
@@ -165,20 +167,37 @@ export async function onRequestPost(context) {
         row.featured_until,
         row.created_at,
         row.updated_at,
+        hash,
+        background ? "queued" : null,
       );
-    await db.batch([insertImage, deletePrivateGallerySnapshotStatement(db)]);
+    // The write transaction closes the race between simultaneous uploads.
+    // A unique index would prevent recording pre-existing duplicate groups.
+    const [inserted, timeMatch] = await db.batch([
+      insertImage,
+      db.prepare("SELECT id FROM gallery_items WHERE shot_at = ?1 AND id <> ?2 LIMIT 1").bind(shotAt, id),
+      deletePrivateGallerySnapshotStatement(db),
+    ]);
+    if (!inserted.meta.changes) return await duplicateResponse(await findHash(db, hash));
     committed = true;
+    if (background) {
+      result.processing = "queued";
+      context.env.queue.wake();
+    }
+    const filenameTime = shotAt.replace(" ", "_").replaceAll(":", "-");
+    if (timeMatch.results.length && file.name.startsWith(filenameTime)) {
+      result.timeConflict = true;
+    }
     const snapshotStatus = await refreshUploadSnapshot(context, refreshSnapshot);
-    return json({ ok: true, ...result, ...snapshotStatus }, { status: 201 });
+    return json({ ok: true, ...result, ...snapshotStatus }, { status: background ? 202 : 201 });
   } catch (error) {
     console.error(error);
+    return apiError("上传失败", 500);
+  } finally {
     if (!committed) {
       await Promise.all(storedKeys.map((key) => context.env.GALLERY_BUCKET.delete(key).catch((cleanupError) => {
         console.error("上传失败后无法清理图片文件", key, cleanupError);
       })));
     }
-    return apiError("上传失败", 500);
-  } finally {
     if (reservedUploadId) activeUploadIds.delete(reservedUploadId);
   }
 }

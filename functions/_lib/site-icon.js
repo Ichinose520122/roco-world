@@ -26,14 +26,22 @@ function encodeIco(images) {
   return Buffer.concat([header, ...images.map(image => image.png)]);
 }
 
-export async function iconSettings(file) {
+export async function iconSettings(file, crop) {
   if (!file) return { site_icon_version: "", site_icon_png: "", site_icon_ico: "", site_icon_touch: "" };
   const input = sharp(Buffer.from(await file.arrayBuffer()), { limitInputPixels: 24_000_000 });
   const metadata = await input.metadata();
   if (!["png", "jpeg", "webp"].includes(metadata.format) || metadata.pages > 1) {
     throw new Error("Unsupported icon format");
   }
-  const square = await input.rotate().resize(180, 180, { fit: "cover" }).png().toBuffer();
+  const oriented = input.autoOrient();
+  if (crop !== undefined) {
+    const { left, top, size } = crop;
+    const { width, height } = metadata.autoOrient;
+    if (![left, top, size].every(Number.isSafeInteger) || size < 1 || left < 0 || top < 0
+      || left + size > width || top + size > height) throw new Error("Invalid crop");
+    oriented.extract({ left, top, width: size, height: size });
+  }
+  const square = await oriented.resize(180, 180, { fit: "cover" }).png().toBuffer();
   const render = size => sharp(square).resize(size, size).png().toBuffer();
   const frames = [];
   for (const size of [16, 32, 48]) frames.push({ size, png: await render(size) });

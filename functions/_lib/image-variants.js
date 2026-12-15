@@ -66,6 +66,8 @@ export const IMAGE_PROCESSING = Object.freeze({
   detectedMemory,
   profile: smallServer ? "small" : "standard",
   maxConcurrentJobs,
+  maxUploads: boundedInteger(process.env.UPLOAD_CONCURRENCY, smallServer ? 3 : 5, 1, 8),
+  smallRequestBytes: 2 * 1024 * 1024,
   sharpThreads,
   sharpCacheMb,
 });
@@ -119,16 +121,18 @@ function webpPipeline(input, settings) {
     .toBuffer({ resolveWithObject: true });
 }
 
+export async function inspectOriginal(input) {
+  const metadata = await sharp(input, { failOn: "warning", limitInputPixels: maxInputPixels }).metadata();
+  if (!metadata.width || !metadata.height || !["png", "jpeg", "webp", "gif", "heif"].includes(metadata.format)) {
+    throw new Error("无法读取图片格式或尺寸");
+  }
+  return metadata;
+}
+
 export async function createImageVariants(value) {
   const input = Buffer.isBuffer(value) ? value : Buffer.from(value);
   return withImageJobSlot(async () => {
-    const metadata = await sharp(input, {
-      failOn: "warning",
-      limitInputPixels: maxInputPixels,
-    }).metadata();
-    if (!metadata.width || !metadata.height) {
-      throw new Error("无法读取图片尺寸");
-    }
+    const metadata = await inspectOriginal(input);
 
     // Generate the two outputs sequentially. This keeps one image job within
     // its configured libvips thread budget instead of running two pipelines

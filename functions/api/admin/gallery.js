@@ -2,6 +2,7 @@ import { listCategories } from "../../_lib/categories.js";
 import { adminItem, ensureSchema, getSettings, listRows } from "../../_lib/db.js";
 import { apiError, json } from "../../_lib/http.js";
 import { galleryPage } from "../../_lib/gallery-page.js";
+import { IMAGE_PROCESSING } from "../../_lib/image-variants.js";
 
 export async function onRequestGet(context) {
   try {
@@ -9,10 +10,17 @@ export async function onRequestGet(context) {
     const params = new URL(context.request.url).searchParams;
     if (params.has("page")) {
       const data = await galleryPage(context.env.DB, params, { admin: true });
+      if (data.ids) return json(data, { headers: { "Cache-Control": "no-store" } });
       const unread = await context.env.DB.prepare("SELECT COUNT(*) AS count FROM photo_comments WHERE is_read = 0").first();
       const friends = await context.env.DB.prepare("SELECT COUNT(*) AS count FROM gallery_friends WHERE is_active = 1").first();
       const hero = await context.env.DB.prepare("SELECT id, title FROM gallery_items WHERE id = ?1").bind(data.settings.hero_image_id || "").first();
       return json({ ...data, ok: true, heroImage: hero,
+        uploadLimits: {
+          concurrency: IMAGE_PROCESSING.maxUploads,
+          processing: IMAGE_PROCESSING.maxConcurrentJobs,
+          smallRequestBytes: IMAGE_PROCESSING.smallRequestBytes,
+          maxBytes: Number(context.env.MAX_UPLOAD_BYTES || 25 * 1024 * 1024),
+        },
         settings: { heroImageId: data.settings.hero_image_id || "", heroMode: data.settings.hero_mode || "manual", recentLimit: data.recentLimit },
         stats: { unreadCommentCount: unread.count, activeFriendCount: friends.count }, admin: context.data.admin?.email || "",
       }, { headers: { "Cache-Control": "no-store" } });

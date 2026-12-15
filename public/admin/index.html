@@ -41,6 +41,10 @@
         <a class="export-action" href="/api/admin/export">导出私有 gallery</a>
       </section>
 
+      <section class="queue-panel" id="queue-panel" hidden>
+        <span id="queue-status" role="status"></span>
+        <button type="button" id="retry-processing" hidden>重试全部转码失败项</button>
+      </section>
       <section class="filters" aria-label="筛选图库">
         <input id="filter-query" type="search" placeholder="搜索标题、评论、标签或时间" />
         <select id="filter-category" aria-label="筛选分类">
@@ -50,14 +54,18 @@
           <option value="">全部状态</option>
           <option value="pinned">置顶</option>
           <option value="featured">精选</option>
+          <option value="duplicates">查找重复图片</option>
+          <option value="failed">转码失败</option>
         </select>
       </section>
 
+      <p class="selection-note" id="selection-note" role="status"></p>
       <section class="bulk-bar" aria-label="批量编辑">
         <label class="select-visible">
           <input id="select-visible" type="checkbox" />
           <span>选择当前页</span>
         </label>
+        <button id="select-matches" type="button">全选筛选结果</button>
         <strong id="selected-count" aria-live="polite">已选 0 张</strong>
         <select id="bulk-category" aria-label="批量移动到分组">
           <option value="">选择目标分组</option>
@@ -73,6 +81,7 @@
         <button type="button" data-bulk-action="pin-on" disabled>置顶</button>
         <button type="button" data-bulk-action="pin-off" disabled>取消置顶</button>
         <button class="quiet" id="clear-selection" type="button" disabled>清空选择</button>
+        <button class="danger" type="button" data-bulk-action="delete" disabled>删除所选</button>
       </section>
 
       <section class="image-list" id="image-list" aria-busy="true"></section>
@@ -174,8 +183,14 @@
           <small>不填写结束时间即永久加精。</small>
         </fieldset>
 
+        <section class="wide upload-progress" id="upload-progress" hidden>
+          <strong id="upload-summary" role="status"></strong>
+          <progress id="upload-bar" max="1" value="0" aria-label="本批处理进度"></progress>
+          <div id="upload-stats"></div>
+          <ol id="upload-list" aria-label="逐张上传进度"></ol>
+        </section>
         <footer>
-          <button type="button" data-close="upload-dialog">取消</button>
+          <button type="button" data-close="upload-dialog">关闭</button>
           <button class="primary" type="submit">上传并保存</button>
         </footer>
       </form>
@@ -239,10 +254,21 @@
                 <button type="button" id="pick-icon">选择图片</button>
                 <button type="button" id="reset-icon">恢复默认</button>
               </div>
-              <p class="dialog-note">PNG、JPEG 或 WebP，最大 5 MB。图片将居中裁为正方形。</p>
+                <p class="dialog-note">静态 PNG、JPEG 或 WebP，最大 5 MB。选择后可调整取景范围。</p>
               <p id="icon-status" role="status"></p>
             </div>
           </div>
+            <div id="icon-crop" hidden>
+              <canvas width="540" height="540" id="crop-frame" tabindex="0" aria-label="拖动图片或按方向键调整图标位置"></canvas>
+              <div class="crop-tools">
+                <strong>调整图标</strong>
+                <p class="dialog-note">拖动图片或按方向键移动，滚轮或滑块缩放。方框内的内容将用于网站图标。</p>
+                <label>缩放 <output id="crop-scale">100%</output>
+                  <input type="range" id="crop-zoom" min="100" max="600" step="1" value="100" />
+                </label>
+                <button id="crop-center" type="button">重置取景</button>
+              </div>
+            </div>
         </fieldset>
         <label class="wide">
           标题照片模式

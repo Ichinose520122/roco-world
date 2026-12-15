@@ -58,7 +58,7 @@ export async function onRequestGet(context) {
     object.writeHttpMetadata(headers);
     headers.set("Content-Type", headers.get("Content-Type") || row.content_type || "image/webp");
     const cacheControl = variantFallback
-      ? "public, max-age=300"
+      ? "no-store"
       : "public, max-age=31536000, immutable";
     headers.set("Cache-Control", cacheControl);
     headers.set("CDN-Cache-Control", cacheControl);
@@ -71,7 +71,7 @@ export async function onRequestGet(context) {
     }
     if (etag) headers.set("ETag", etag);
     const response = new Response(object.body, { headers });
-    context.waitUntil(cache.put(cacheKey, response.clone()));
+    if (!variantFallback) context.waitUntil(cache.put(cacheKey, response.clone()));
     return response;
   } catch (error) {
     console.error(error);

@@ -29,7 +29,7 @@ export async function onRequestGet(context) {
       settings,
       commentSummaries,
     ] = await Promise.all([
-      listRows(context.env.DB),
+      listRows(context.env.DB, false, true),
       listCategories(context.env.DB),
       getSettings(context.env.DB, ["hero_image_id", "hero_mode", "recent_limit"]),
       listPublicCommentSummaries(context.env.DB, 2),

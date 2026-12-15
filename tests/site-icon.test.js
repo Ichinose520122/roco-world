@@ -10,6 +10,20 @@ import { createRouter } from "../server/routes.js";
 import { installCache } from "../server/cache.js";
 import { serveStatic } from "../server/static.js";
 import { ensureSchema, getSetting } from "../functions/_lib/db.js";
+import { iconSettings } from "../functions/_lib/site-icon.js";
+
+test("icon crop uses the selected pixels after EXIF orientation and rejects invalid rectangles", async () => {
+  const bytes = await sharp({ create: { width: 400, height: 200, channels: 3, background: "red" } })
+    .composite([{ input: { create: { width: 200, height: 200, channels: 3, background: "blue" } }, left: 200, top: 0 }])
+    .withMetadata({ orientation: 6 }).jpeg().toBuffer();
+  const image = new File([bytes], "test.jpg");
+  const result = await iconSettings(image, { left: 30, top: 250, size: 100 });
+  const stats = await sharp(Buffer.from(result.site_icon_touch, "base64")).stats();
+  assert.ok(stats.channels[2].mean > 245);
+  for (const size of [-1, 0, 1.5, 201]) {
+    await assert.rejects(iconSettings(image, { left: 0, top: 0, size }), /Invalid crop/);
+  }
+});
 
 test("site icons persist, invalidate cached pages and reset without changing other settings", async () => {
   const root = mkdtempSync(resolve(tmpdir(), "roco-icon-"));

@@ -1,17 +1,38 @@
 import { request } from "../../shared/api.js";
 import { state, elements, showToast } from "./context.js";
 
+import { uploadBatch } from "./upload-queue.js";
+import { showUploadProgress } from "./upload-progress.js";
+import { bindProcessing } from "./processing.js";
+
+function uploadId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 export function createEditor(loadGallery) {
-  const UPLOAD_CONCURRENCY = 1;
+  let uploading = false;
+  let report;
+  let refreshQueue;
   let uploadJobs = [];
 
   function bind() {
+    refreshQueue = bindProcessing(loadGallery, (stages, started) => report?.sync(stages, started));
     elements.openUpload.addEventListener("click", () => elements.uploadDialog.showModal());
     setupScheduleControls(elements.uploadForm);
     setupScheduleControls(elements.editForm);
     elements.uploadForm.elements.file.addEventListener("change", (event) => {
+      report = null;
+      document.querySelector("#upload-progress").hidden = true;
+      const submit = elements.uploadForm.querySelector('[type="submit"]');
+      submit.disabled = false;
+      submit.textContent = "上传并保存";
       const files = [...event.target.files];
-      uploadJobs = files.map((file) => ({ file, id: crypto.randomUUID(), uploaded: false }));
+      uploadJobs = files.map(file => ({ file, id: uploadId() }));
       if (!files.length) return;
 
       const parsedTime = parseScreenshotTimeFromFilename(files[0].name);
@@ -86,153 +107,69 @@ export function createEditor(loadGallery) {
   async function submitUpload(event) {
     event.preventDefault();
 
-    const submit = event.submitter;
-    const fileInput = elements.uploadForm.elements.file;
-    const jobs = uploadJobs.filter((job) => !job.uploaded);
-
-    if (!jobs.length) {
-      showToast("请选择至少一张图片", true);
-      return;
-    }
-
+    if (uploading) return;
+    const jobs = uploadJobs.filter(job => !job.stage || job.stage === "failed");
+    if (!jobs.length) return showToast("请选择至少一张图片", true);
+    const form = elements.uploadForm;
+    const submit = form.querySelector('[type="submit"]');
+    const base = new FormData(form);
+    base.delete("file");
+    base.delete("time");
+    normalizeFormDates(base);
+    for (const name of ["pinnedEnabled", "featuredEnabled"]) base.set(name, String(form.elements[name].checked));
+    const fallbackTime = fromLocalInput(form.elements.time.value);
+    const controls = Array.from(form.querySelectorAll("input, select, textarea")).filter(el => !el.disabled);
+    const limits = state.uploadLimits;
+    if (!limits) return showToast("请刷新页面后再上传", true);
+    uploading = true;
     submit.disabled = true;
-    fileInput.disabled = true;
-
-    const originalText = submit.textContent;
-    let uploaded = 0;
-    let completed = 0;
-    const failures = [];
-    let snapshotWarning = "";
-    const fallbackTime = fromLocalInput(
-      elements.uploadForm.elements.time.value,
-    );
-
+    controls.forEach(el => { el.disabled = true; });
+    report = showUploadProgress(jobs, limits);
+    let warning = "";
     try {
-      /*
-       * 获取所有图片共用的字段。
-       * file 和 time 会在循环中为每张图片单独设置。
-       */
-      const baseForm = new FormData(elements.uploadForm);
-
-      baseForm.delete("file");
-      baseForm.delete("time");
-
-      normalizeFormDates(baseForm);
-
-      baseForm.set(
-        "pinnedEnabled",
-        String(elements.uploadForm.elements.pinnedEnabled.checked),
-      );
-
-      baseForm.set(
-        "featuredEnabled",
-        String(elements.uploadForm.elements.featuredEnabled.checked),
-      );
-
-      submit.textContent = `正在并发上传 0/${jobs.length}`;
-      const uploadOne = async (job) => {
-        const { file } = job;
-        const screenshotTime =
-          parseScreenshotTimeFromFilename(file.name)
-          || fallbackTime;
-
-        if (!screenshotTime) {
-          failures.push({
-            name: file.name,
-            message: "无法从文件名读取时间，且未填写备用截图时间",
-          });
-          completed += 1;
-          submit.textContent = `正在并发上传 ${completed}/${jobs.length}`;
-          return;
+      await uploadBatch(jobs, limits, ({ file, id }) => {
+        const data = new FormData();
+        for (const [key, value] of base) data.append(key, value);
+        data.set("file", file, file.name);
+        data.set("time", parseScreenshotTimeFromFilename(file.name) || fallbackTime);
+        data.set("uploadId", id);
+        data.set("background", "true");
+        data.set("refreshSnapshot", "false");
+        data.set("minimalResponse", "true");
+        return data;
+      }, (job, stage, ...details) => {
+        report.update(job, stage, ...details);
+        if (stage === "accepted" && !report.polling) {
+          report.polling = true;
+          void refreshQueue();
         }
-
-        const form = new FormData();
-
-        for (const [name, value] of baseForm.entries()) {
-          form.append(name, value);
-        }
-
-        form.set("file", file, file.name);
-        form.set("time", screenshotTime);
-        form.set("uploadId", job.id);
-        form.set("refreshSnapshot", "false");
-        form.set("minimalResponse", "true");
-
-        try {
-          for (let attempt = 0; ; attempt += 1) {
-            try {
-              await request("/api/admin/upload", { method: "POST", body: form });
-              break;
-            } catch (error) {
-              if (error.status !== 503 || attempt >= 4) throw error;
-              await new Promise(resolve => setTimeout(resolve, 2000));
-            }
-          }
-
-          job.uploaded = true;
-          uploaded += 1;
-        } catch (error) {
-          failures.push({
-            name: file.name,
-            message: error.message,
-          });
-        } finally {
-          completed += 1;
-          submit.textContent = `正在并发上传 ${completed}/${jobs.length}`;
-        }
-      };
-
-      await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, uploadOne);
-
-      if (uploaded > 0) {
-        submit.textContent = "正在刷新图库索引";
+      });
+      if (jobs.some(job => job.acceptedAt || job.stage === "done")) {
+        report.refreshing();
         try {
           await request("/api/admin/snapshot", { method: "POST" });
-        } catch (error) {
-          console.error(error);
-          snapshotWarning = "。图库索引刷新失败，导出时会重新生成";
+        } catch {
+          warning = "索引刷新失败，导出时会重新生成";
         }
+        await loadGallery();
+        void refreshQueue();
       }
-
-      if (!failures.length) {
-        elements.uploadDialog.close();
-        elements.uploadForm.reset();
-        uploadJobs = [];
-        setupFormAfterReset(elements.uploadForm);
+    } catch (error) {
+      warning = error.message;
+    } finally {
+      const failed = report.counts.failed;
+      const summary = report.finish(warning);
+      controls.forEach(el => { el.disabled = false; });
+      uploading = false;
+      submit.disabled = !failed;
+      submit.textContent = failed ? `仅重试失败的 ${failed} 张` : "请选择新图片";
+      uploadJobs = jobs.filter(job => job.stage === "failed");
+      if (!failed) {
+        form.reset();
+        setupFormAfterReset(form);
         setDefaultUploadTime();
       }
-
-      await loadGallery();
-
-      if (!failures.length) {
-        showToast(
-          `已上传 ${uploaded} 张图片${snapshotWarning}`,
-          Boolean(snapshotWarning),
-        );
-
-        return;
-      }
-
-      const failureDetails = failures
-        .slice(0, 3)
-        .map((failure) => `${failure.name}：${failure.message}`)
-        .join("；");
-
-      const remaining =
-        failures.length > 3
-          ? `；另有 ${failures.length - 3} 张失败`
-          : "";
-
-      showToast(
-        `成功 ${uploaded} 张，失败 ${failures.length} 张。${failureDetails}${remaining}${snapshotWarning}`,
-        true,
-      );
-    } catch (error) {
-      showToast(error.message, true);
-    } finally {
-      submit.disabled = false;
-      fileInput.disabled = false;
-      submit.textContent = originalText;
+      showToast(summary, Boolean(warning || failed));
     }
   }
 
@@ -317,25 +254,13 @@ export function createEditor(loadGallery) {
     }
   }
 
-  async function runWithConcurrency(items, concurrency, worker) {
-    let nextIndex = 0;
-    const limit = Math.max(1, Math.min(concurrency, items.length));
-    const runners = Array.from({ length: limit }, async () => {
-      while (nextIndex < items.length) {
-        const index = nextIndex;
-        nextIndex += 1;
-        await worker(items[index], index);
-      }
-    });
-    await Promise.all(runners);
-  }
-
   async function deleteCurrent() {
     const id = elements.editForm.elements.id.value;
     if (!confirm("确定删除这张图片吗？VPS 中的图片文件也会被删除，此操作无法撤销。")) return;
     elements.deleteButton.disabled = true;
     try {
       await request(`/api/admin/gallery/${encodeURIComponent(id)}`, { method: "DELETE" });
+      state.selectedIds.delete(id);
       elements.editDialog.close();
       await loadGallery();
       showToast("图片已从 VPS 存储和图库索引删除");

@@ -1,7 +1,9 @@
 import { request } from "../../shared/api.js";
+import { createIconCrop } from "./icon-crop.js";
 import { state, elements, formatDisplayTime, showToast } from "./context.js";
 
 export function bindSiteSettings(loadGallery) {
+  const crop = createIconCrop(elements.iconPreview);
   elements.openSiteSettings.addEventListener("click", openSiteSettings);
   elements.siteSettingsForm.addEventListener("submit", submitSiteSettings);
   document.querySelector("#pick-icon").addEventListener("click", () => elements.iconFile.click());
@@ -11,6 +13,7 @@ export function bindSiteSettings(loadGallery) {
     elements.iconStatus.textContent = "保存后将恢复默认头像。";
   });
   elements.siteSettingsDialog.addEventListener("close", () => {
+    crop.clear();
     elements.iconFile.value = "";
     elements.iconPreview.removeAttribute("src");
     iconDraft = null;
@@ -19,6 +22,7 @@ export function bindSiteSettings(loadGallery) {
   let iconDraft = null;
 
   function resetIconDraft(reset = false) {
+    crop.clear();
     iconDraft = reset ? "reset" : null;
     elements.iconFile.value = "";
     elements.iconPreview.src = reset ? "/apple-touch-icon.png?default=1"
@@ -38,10 +42,22 @@ export function bindSiteSettings(loadGallery) {
     }
     iconDraft = file;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (iconDraft !== file) return;
-      elements.iconPreview.src = reader.result;
-      elements.iconStatus.textContent = "保存后将同步更新主站和后台图标。";
+      const image = new Image();
+      image.src = reader.result;
+      try {
+        await image.decode();
+        if (iconDraft !== file) return;
+        if (image.naturalWidth * image.naturalHeight > 24_000_000) throw new Error();
+        crop.open(image);
+        elements.iconStatus.textContent = "保存后将同步更新主站和后台图标。";
+      } catch {
+        if (iconDraft !== file) return;
+        resetIconDraft();
+        elements.iconStatus.classList.add("is-error");
+        elements.iconStatus.textContent = "无法读取图片，请检查格式和尺寸（最多 2400 万像素）。";
+      }
     };
     reader.onerror = () => {
       if (iconDraft !== file) return;
@@ -70,7 +86,11 @@ export function bindSiteSettings(loadGallery) {
     try {
       const body = new FormData(elements.siteSettingsForm);
       if (iconDraft === "reset") body.set("resetIcon", "true");
-      else if (iconDraft) body.set("icon", iconDraft);
+      else if (iconDraft) {
+        if (!crop.region()) throw new Error("正在载入图标，请稍后再保存。");
+        body.set("icon", iconDraft);
+        body.set("crop", JSON.stringify(crop.region()));
+      }
       const data = await request("/api/admin/site-settings", { method: "POST", body });
       const version = data.settings.iconVersion;
       if (version !== undefined) {
